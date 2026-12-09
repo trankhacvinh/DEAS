@@ -54,6 +54,7 @@ chmod 0600 /run/deas/htpasswd
 unset DEAS_PASSWORD
 printf 'map $http_origin $deas_origin_ok { default 0; "%s" 1; }\n' "$origin" > /run/deas/origin.conf
 chown 10001:10001 /run/deas/origin.conf
+install -d -m 1777 -o root -g root /tmp/.X11-unix
 # X11 uses a private cookie and never listens on a TCP port.
 gosu deas sh -c 'touch "$XAUTHORITY"; chmod 600 "$XAUTHORITY"; xauth add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$(mcookie)"'
 gosu deas nginx -t -c /opt/deas-runpod/nginx.conf -p /run/deas/

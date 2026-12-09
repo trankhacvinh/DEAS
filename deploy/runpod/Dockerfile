@@ -27,7 +27,7 @@ FROM ubuntu:24.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=build /packages/deas.deb /tmp/deas.deb
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    /tmp/deas.deb ca-certificates git curl python3 tini gosu supervisor util-linux \
+    /tmp/deas.deb ca-certificates git curl python3 tini gosu supervisor util-linux procps \
     nginx apache2-utils xvfb xauth x11-utils xdotool openbox x11vnc novnc websockify \
     dbus-x11 dbus-daemon xdg-utils fonts-dejavu-core libmpv2 ffmpeg \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
