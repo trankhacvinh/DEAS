@@ -388,6 +388,17 @@ describe('automatic-first installation — read-only mock IPC fixtures',()=>{
   expect(screen.queryByLabelText('Director')).toBeNull();expect(screen.queryByRole('button',{name:'Start install'})).toBeNull();
   await new Promise(r=>setTimeout(r,300));expect(installed).toHaveBeenCalledTimes(1);
  });
+ it('discovers a prepared cloud root without saved preferences and still uses checked native open',async()=>{
+  nativeFixture();const root='/workspace/deas/environment';
+  Object.defineProperty(window,'__DEAS_CLOUD_RESTORE_ROOT',{value:root,configurable:true});
+  try {
+   vi.mocked(invoke).mockImplementation(async command=>command==='native_llm_read'?defaultLlmConfig:command==='native_llm_models'?{models:[],warnings:[]}:command==='native_files_present'?[true]:command==='native_settings_read'?{}:command==='native_install_plan'?{...plan({...request,storagePath:root}),id:'cloud-reopen',reopenId:'cloud-reopen'}:command==='native_install_open'?{state:'succeeded',stepId:null,logs:[],error:null}:defaults);
+   mount();
+   await waitFor(()=>expect(invoke).toHaveBeenCalledWith('native_install_open',{planId:'cloud-reopen',confirmed:true}));
+   await waitFor(()=>expect(JSON.parse(localStorage.getItem('deas.pref.install.root')!)).toBe(root));
+   expect(invoke).not.toHaveBeenCalledWith('native_install_start',expect.anything());
+  } finally { Reflect.deleteProperty(window,'__DEAS_CLOUD_RESTORE_ROOT'); }
+ });
  it('remembers a successful install root and reopens the Studio while its manifest exists',async()=>{
   nativeFixture();localStorage.setItem('deas.pref.install.root','"/custom/env"');
   vi.mocked(invoke).mockImplementation(async command=>command==='native_llm_read'?defaultLlmConfig:command==='native_llm_models'?{models:[],warnings:[]}:command==='native_files_present'?[true]:command==='native_settings_read'?{models:'/custom/models'}:command==='native_install_plan'?{...plan({...request,storagePath:'/custom/env'}),id:'reopen',reopenId:'reopen'}:command==='native_install_open'?{state:'succeeded',stepId:null,logs:[],error:null}:defaults);

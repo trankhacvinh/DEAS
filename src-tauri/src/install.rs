@@ -3205,6 +3205,28 @@ mod cloud;
 #[cfg(target_os = "linux")]
 pub use cloud::cloud_seed_cli;
 
+/// Only a local main-window hint. The normal native open path still checks the
+/// complete environment and consumes its approval token before it may run.
+pub fn cloud_restore_script() -> &'static str {
+    if cfg!(target_os = "linux")
+        && std::env::var("DEAS_RUNPOD_CLOUD").as_deref() == Ok("1")
+        && crate::backend::read_owned(
+            Path::new("/workspace/deas/environment/deas-install.json"),
+            1024 * 1024,
+        )
+        .is_ok()
+        && crate::backend::read_owned(
+            Path::new("/workspace/deas/environment/deas-plan.json"),
+            1024 * 1024,
+        )
+        .is_ok()
+    {
+        "Object.defineProperty(window,'__DEAS_CLOUD_RESTORE_ROOT',{value:'/workspace/deas/environment',writable:false,configurable:false});"
+    } else {
+        ""
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

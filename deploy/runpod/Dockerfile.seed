@@ -13,11 +13,13 @@ RUN install -d -m 0700 -o 10001 -g 10001 /workspace/deas \
     && test -f /workspace/deas/environment/deas-cloud-seed.json \
     && gosu deas /workspace/deas/environment/runtime/uv cache clean --cache-dir /workspace/deas/environment/cache/uv \
     && mkdir -p /seed \
+    && du --apparent-size -s -B1 /workspace/deas/environment | cut -f1 > /seed/environment.bytes \
     && tar -C /workspace/deas -czf /seed/environment.tar.gz environment \
-    && chmod 0444 /seed/environment.tar.gz \
+    && cd /seed && sha256sum environment.tar.gz > environment.sha256 \
+    && chmod 0444 /seed/environment.* \
     && du -h /seed/environment.tar.gz
 
 FROM ${DESKTOP_IMAGE}
 USER root
-COPY --from=prepare /seed/environment.tar.gz /opt/deas-runpod/environment.tar.gz
+COPY --from=prepare /seed/environment.tar.gz /seed/environment.bytes /seed/environment.sha256 /opt/deas-runpod/
 ENV DEAS_USE_PREBUILT_SEED=1

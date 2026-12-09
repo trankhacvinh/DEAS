@@ -35,7 +35,6 @@ owned_dir() {
     mode="$(stat -c %a "$p")"
     (( (8#$mode & 0022) == 0 )) || fail "directory must not be group/world writable: $p"
 }
-owned_dir /workspace/deas
 case "${DEAS_STORAGE_MODE:-preview}" in
     preview|temporary) ;;
     persistent)
@@ -43,6 +42,7 @@ case "${DEAS_STORAGE_MODE:-preview}" in
         ;;
     *) fail "DEAS_STORAGE_MODE must be preview, temporary or persistent" ;;
 esac
+owned_dir /workspace/deas
 owned_dir /workspace/deas/profile
 for p in home config data cache; do owned_dir "/workspace/deas/profile/$p"; done
 # Runtime-only directory is not under the user's data mount.

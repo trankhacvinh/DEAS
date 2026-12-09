@@ -95,11 +95,9 @@ async fn finalize() -> Result<(), String> {
     {
         return Err("Existing or interrupted installation; refusing to overwrite manifests".into());
     }
-    let seed: Seed = serde_json::from_slice(&crate::backend::read_owned(
-        &root.join(SEED),
-        1024 * 1024,
-    )?)
-    .map_err(|e| e.to_string())?;
+    let seed: Seed =
+        serde_json::from_slice(&crate::backend::read_owned(&root.join(SEED), 1024 * 1024)?)
+            .map_err(|e| e.to_string())?;
     if seed.schema != 1 || seed.torch != torch_profile::modern_nvidia() {
         return Err("Incompatible seed schema or Torch profile".into());
     }
@@ -115,7 +113,10 @@ async fn finalize() -> Result<(), String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let comfy = root.join("ComfyUI");
     let prepared = seed.prepared;
-    let node = prepared.node_revision.as_deref().ok_or("Missing DaSiWa revision")?;
+    let node = prepared
+        .node_revision
+        .as_deref()
+        .ok_or("Missing DaSiWa revision")?;
     if !pin(&prepared.revision) || !pin(node) {
         return Err("Invalid seed source pins".into());
     }
@@ -123,7 +124,10 @@ async fn finalize() -> Result<(), String> {
         (comfy.clone(), prepared.revision.as_str()),
         (node_target(&comfy, "ComfyUI-DaSiWa-Nodes")?, node),
         (node_target(&comfy, "ComfyUI-GGUF")?, GGUF_REVISION),
-        (node_target(&comfy, "ComfyUI-HyperFlow-Flash")?, HYPERFLOW_REVISION),
+        (
+            node_target(&comfy, "ComfyUI-HyperFlow-Flash")?,
+            HYPERFLOW_REVISION,
+        ),
         (node_target(&comfy, "ComfyUI-Dials")?, DIALS_REVISION),
         (node_target(&comfy, "ComfyUI-KJNodes")?, KJNODES_REVISION),
     ] {
@@ -139,7 +143,10 @@ async fn finalize() -> Result<(), String> {
         return Err("Prepared pack metadata does not match native pins".into());
     }
     validate_gguf_sources(&comfy.join("custom_nodes/ComfyUI-GGUF"), GGUF_REVISION)?;
-    validate_preview_sources(&comfy.join("custom_nodes/ComfyUI-KJNodes"), KJNODES_REVISION)?;
+    validate_preview_sources(
+        &comfy.join("custom_nodes/ComfyUI-KJNodes"),
+        KJNODES_REVISION,
+    )?;
     let plan = plan(prepared.revision.clone(), Some(gpu.hardware()));
     // Native install semantics: plan first, verified install manifest last. A failure
     // leaves an incomplete environment, not a silently approved or wiped environment.

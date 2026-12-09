@@ -30,6 +30,42 @@ const MAX_JSON: usize = 2 * 1024 * 1024;
 /// Catalog/metadata requests; downloads themselves are bounded by an idle read timeout.
 const MAX_HTTP_SECONDS: u64 = 3600;
 
+#[cfg(target_os = "linux")]
+const CLOUD_DOWNLOAD_RESERVE: u64 = 1024 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+fn cloud_capacity(available: u64, additional: u64) -> Result<(), String> {
+    if available.saturating_sub(CLOUD_DOWNLOAD_RESERVE) < additional
+        || available < CLOUD_DOWNLOAD_RESERVE
+    {
+        return Err(format!(
+            "Insufficient disk space: {available} bytes available; {additional} additional bytes plus a 1 GiB safety reserve required. Free space or use a larger volume, then resume."
+        ));
+    }
+    Ok(())
+}
+
+fn check_cloud_capacity(target: &fs::Anchor, additional: u64) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if std::env::var("DEAS_RUNPOD_CLOUD").as_deref() == Ok("1") {
+        cloud_capacity(target.available_bytes()?, additional)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (target, additional);
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn cloud_capacity_preserves_reserve_and_accepts_large_disks() {
+    let reserve = CLOUD_DOWNLOAD_RESERVE;
+    assert!(cloud_capacity(reserve - 1, 0).is_err());
+    assert!(cloud_capacity(reserve + 99, 100).is_err());
+    assert!(cloud_capacity(reserve + 100, 100).is_ok());
+    assert!(cloud_capacity(200 * reserve, 128 * reserve).is_ok());
+    assert!(cloud_capacity(u64::MAX, u64::MAX).is_err());
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Resource {
@@ -1384,6 +1420,8 @@ impl DownloadEngine {
             };
             // Bytes kept by a resumed partial are already accounted for in job.bytes_placed
             // (persisted while they streamed); a discarded or truncated partial must remove them.
+            // Account for bytes that are already on disk in a verified resumable partial.
+            check_cloud_capacity(target, r.size.unwrap_or(count).saturating_sub(count))?;
             let kept = count;
             let mut attempt_placed = 0;
             self.touch_job(job_id, Some(file_name.clone()));
@@ -1443,12 +1481,30 @@ impl DownloadEngine {
                     count = 0;
                 }
                 start = count;
+                // After a Range reset, re-evaluate the full remaining length against actual free space.
+                check_cloud_capacity(
+                    target,
+                    r.size
+                        .map(|n| n.saturating_sub(count))
+                        .or(length)
+                        .unwrap_or(0),
+                )?;
+                let mut checked_at = count;
                 loop {
                     let chunk = cancellable(response.chunk(), cancel, 30)
                         .await?
                         .map_err(|_| network_error())?;
                     let Some(chunk) = chunk else { break };
+                    // For unknown-size streams, check periodically as well as at admission.
+                    // OS write errors still fail closed if another writer fills the disk between checks.
+                    if count == start || count.saturating_sub(checked_at) >= 16 * 1024 * 1024 {
+                        check_cloud_capacity(target, chunk.len() as u64)?;
+                        checked_at = count;
+                    }
                     count += chunk.len() as u64;
+                    if count > MAX_FILE_BYTES {
+                        return Err("Download exceeds the 128 GiB file limit".into());
+                    }
                     {
                         let i = self
                             .inner

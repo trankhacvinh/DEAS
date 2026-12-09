@@ -35,6 +35,17 @@ if [[ "${DEAS_USE_PREBUILT_SEED:-0}" == 1 ]]; then
     if [[ ! -e "$envroot" ]]; then
         # Trusted, image-owned archive; restore at the identical absolute path.
         # No weight files and no package downloads on the Pod.
+        required="$(cat /opt/deas-runpod/environment.bytes)"
+        available="$(df -B1 --output=avail "$root" | tail -n 1 | tr -d ' ')"
+        [[ "$required" =~ ^[0-9]{1,15}$ && "$available" =~ ^[0-9]{1,15}$ ]] || {
+            echo "DEAS seed: cannot measure storage capacity" >&2; exit 1;
+        }
+        # Allow 2 GiB for directory blocks, verification and initial configuration.
+        if (( 10#$available < 10#$required + 2147483648 )); then
+            echo "DEAS seed: insufficient volume space; need $required bytes plus 2 GiB, available $available bytes" >&2
+            exit 1
+        fi
+        (cd /opt/deas-runpod && sha256sum --check environment.sha256)
         tar --no-same-owner -xzf /opt/deas-runpod/environment.tar.gz -C "$root"
     fi
     if [[ ! -f "$envroot/deas-install.json" ]]; then

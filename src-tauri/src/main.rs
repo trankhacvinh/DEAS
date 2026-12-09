@@ -87,6 +87,7 @@ fn main() {
                     }
                 })
                 .initialization_script_for_all_frames(bridge)
+                .initialization_script(deas::install::cloud_restore_script())
                 .build()?;
             Ok(())
         })

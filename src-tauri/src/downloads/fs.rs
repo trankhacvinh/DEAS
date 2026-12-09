@@ -31,6 +31,21 @@ pub struct Anchor(pub(crate) File, PathBuf);
 #[cfg(not(any(target_os = "linux", windows)))]
 pub struct Anchor;
 impl Anchor {
+    /// Available bytes for the effective user, on the already-opened directory.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn available_bytes(&self) -> Result<u64, String> {
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        if unsafe { libc::fstatvfs(self.0.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+            return Err(format!(
+                "Cannot measure download filesystem capacity: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let stat = unsafe { stat.assume_init() };
+        let bytes = u128::from(stat.f_bavail) * u128::from(stat.f_frsize);
+        Ok(u64::try_from(bytes).unwrap_or(u64::MAX))
+    }
+
     #[cfg(target_os = "linux")]
     pub fn open(path: &Path) -> Result<Self, String> {
         if !path.is_absolute() {

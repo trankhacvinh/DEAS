@@ -91,3 +91,10 @@ fn opened_non_directory_cannot_validate_as_child_or_create_anything() {
     assert_eq!(std::fs::read(&file).unwrap(), b"untouched");
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn available_bytes_uses_the_open_directory() {
+    let d = scratch();
+    let anchor = Anchor::open(d.path()).unwrap();
+    assert!(anchor.available_bytes().unwrap() > 0);
+}
