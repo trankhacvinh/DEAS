@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DEAS Cloud · Files</title>
+<style>body{font:16px system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;color:#e6e8eb;background:#171b1e}a{color:#9ed0ff}button,input{font:inherit;margin:.5rem 0}button{padding:.5rem 1rem}li{margin:.5rem 0;overflow-wrap:anywhere}section{border-top:1px solid #555;padding:1rem 0}p{line-height:1.5}</style>
+<h1>DEAS Cloud · Files</h1><p><a href="/vnc.html?autoconnect=1&amp;resize=scale">Open desktop</a></p>
+<p>Upload media into the default ComfyUI input folder. Download completed media from the default output folder. No model, profile, or arbitrary filesystem access.</p>
+<section><h2>Upload input</h2><input id="file" type="file"><button id="upload">Upload (max 2 GiB)</button><p id="status" role="status"></p></section>
+<section><h2>Output files</h2><button id="refresh">Refresh</button><p id="listing-status" role="status"></p><ul id="files"></ul></section>
+<script src="/files/app.js" defer></script></html>
