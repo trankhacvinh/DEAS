@@ -18,6 +18,8 @@ jobs:
     if: github.ref == 'refs/heads/runpod-cloud'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -77,9 +79,56 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish experimental desktop image
+        id: publish
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/deas-runpod"
           docker tag deas-desktop:ci "$image:desktop-dev"
           docker tag deas-desktop:ci "$image:desktop-sha-$GITHUB_SHA"
           docker push "$image:desktop-sha-$GITHUB_SHA"
           docker push "$image:desktop-dev"
+          digest_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:desktop-sha-$GITHUB_SHA")"
+          [[ "$digest_ref" == "$image@sha256:"* ]]
+          echo "image=$digest_ref" >> "$GITHUB_OUTPUT"
+
+  seed:
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Measure runner disk before build
+        run: df -h
+      - name: Build dependency-only candidate
+        env:
+          DESKTOP_IMAGE: ${{ needs.desktop.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 -f deploy/runpod/Dockerfile.seed \
+            --build-arg "DESKTOP_IMAGE=$DESKTOP_IMAGE" -t deas-seed:ci .
+          docker image inspect deas-seed:ci --format '{{.Size}}'
+      - name: Check archive exists without an approved manifest
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/bash deas-seed:ci -c '
+            set -euo pipefail
+            tar -tzf /opt/deas-runpod/environment.tar.gz > /tmp/seed-files
+            grep -Fx environment/deas-cloud-seed.json /tmp/seed-files
+            if grep -Ex "environment/deas-(install|plan)\.json" /tmp/seed-files; then
+              echo "Unexpected approved install or plan" >&2
+              exit 1
+            fi
+          '
+      - name: Publish unverified GPU candidate
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/deas-runpod"
+          docker tag deas-seed:ci "$image:seed-sha-$GITHUB_SHA"
+          docker push "$image:seed-sha-$GITHUB_SHA"
+      - name: Disk diagnostics
+        if: always()
+        run: df -h
