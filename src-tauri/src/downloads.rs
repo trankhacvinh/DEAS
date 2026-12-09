@@ -855,6 +855,8 @@ impl DownloadEngine {
         if total > MAX_JOB_BYTES {
             return Err("Combined known size exceeds the 256 GiB limit".into());
         }
+        // Check the aggregate size of a newly planned folder group before confirmation.
+        check_cloud_capacity(&anchor, total)?;
         let view = DownloadPlan {
             id: uuid::Uuid::new_v4().to_string(),
             target: target.to_string_lossy().into_owned(),

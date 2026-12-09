@@ -28,6 +28,7 @@ jobs:
         run: |
           for script in deploy/runpod/*.sh; do bash -n "$script"; done
           python3 -m py_compile deploy/runpod/tests/smoke.py
+          python3 -m unittest discover -s deploy/runpod/tests -p 'test_*.py'
           bash scripts/anonymization_gate.sh range origin/main..HEAD
       - name: Build native desktop image
         run: docker build --platform linux/amd64 -f deploy/runpod/Dockerfile -t deas-desktop:ci .
