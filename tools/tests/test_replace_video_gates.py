@@ -16,6 +16,13 @@ MEDIA = shutil.which('ffmpeg') and shutil.which('ffprobe') and session._HAS_NUMP
 
 
 class CandidateIntents(unittest.TestCase):
+    def test_intents_do_not_require_local_model_resources_at_import(self):
+        from unittest.mock import patch
+        with patch.object(session, 'RESOURCES', None):
+            self.assertEqual(session.replace_candidate('A')['h3']['mode'], 'I2VA')
+            with self.assertRaisesRegex(RuntimeError, 'DEAS_RESOURCES'):
+                session.model_index()
+
     def test_three_candidates_share_seed_canvas_and_the_replaced_frame(self):
         a, b, c = (session.replace_candidate(k) for k in 'ABC')
         for i in (a, b, c):

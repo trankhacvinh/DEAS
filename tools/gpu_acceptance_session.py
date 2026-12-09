@@ -150,11 +150,13 @@ def h3_block(**over):
 
 MODEL_KEYS = ('model', 'textEncoder', 'vae', 'audioVae', 'checkpoint', 'lowModel', 'upscaleModel',
               'samCheckpoint', 'lora', 'textProjection')
-MODELS_ROOT = RESOURCES / 'models'
-
-
 def model_index():
-    return {f.name: f for f in MODELS_ROOT.rglob('*') if f.is_file() and f.suffix in ('.safetensors', '.sft', '.gguf')}
+    # The intent fixtures are importable on CPU-only CI without local model data.
+    # Real GPU acceptance still fails explicitly in main() if resources are absent.
+    if RESOURCES is None:
+        raise RuntimeError('DEAS_RESOURCES must identify the model resource tree')
+    models_root = RESOURCES / 'models'
+    return {f.name: f for f in models_root.rglob('*') if f.is_file() and f.suffix in ('.safetensors', '.sft', '.gguf')}
 
 
 def missing_models(intent, index):
