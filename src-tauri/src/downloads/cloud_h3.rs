@@ -188,7 +188,9 @@ mod linux {
     fn pointer_matches(text: &str, model: &Model) -> bool {
         let mut lines = text.lines();
         lines.next() == Some("version https://git-lfs.github.com/spec/v1")
-            && text.lines().any(|l| l == format!("oid sha256:{}", model.sha256))
+            && text
+                .lines()
+                .any(|l| l == format!("oid sha256:{}", model.sha256))
             && text.lines().any(|l| l == format!("size {}", model.bytes))
     }
 
@@ -201,7 +203,8 @@ mod linux {
         let cancel = AtomicBool::new(false);
         // raw, not resolve: verify only the small Git LFS pointer. No model bytes
         // may be downloaded as part of review.
-        let mut response = fetch(client, provider, &model.url("raw"), header, &cancel, None).await?;
+        let mut response =
+            fetch(client, provider, &model.url("raw"), header, &cancel, None).await?;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| network_error())? {
             if bytes.len().saturating_add(chunk.len()) > 4096 {
@@ -210,7 +213,10 @@ mod linux {
             bytes.extend_from_slice(&chunk);
         }
         if !std::str::from_utf8(&bytes).is_ok_and(|s| pointer_matches(s, model)) {
-            return Err(format!("H3 immutable source pointer does not match: {}", model.id));
+            return Err(format!(
+                "H3 immutable source pointer does not match: {}",
+                model.id
+            ));
         }
         Ok(())
     }
@@ -224,14 +230,21 @@ mod linux {
         authenticated: bool,
     ) -> Result<Review, String> {
         if std::env::var("DEAS_RUNPOD_CLOUD").as_deref() != Ok("1") || !license_accepted {
-            return Err("Cloud mode and explicit model license/territory acceptance required".into());
+            return Err(
+                "Cloud mode and explicit model license/territory acceptance required".into(),
+            );
         }
-        let approved = install.approved_plan().ok_or("Open the checked cloud environment first")?;
+        let approved = install
+            .approved_plan()
+            .ok_or("Open the checked cloud environment first")?;
         if approved.request.storage_path != ROOT {
             return Err("H3 profiles require the checked dedicated cloud environment".into());
         }
         let models_root = Path::new(ROOT).join("ComfyUI/models");
-        if crate::settings::read(Path::new(ROOT))?.models.is_some_and(|p| Path::new(&p) != models_root) {
+        if crate::settings::read(Path::new(ROOT))?
+            .models
+            .is_some_and(|p| Path::new(&p) != models_root)
+        {
             return Err("H3 profile requires the default managed model folder; custom folders are not modified".into());
         }
         let models = select(&profile)?;
@@ -242,34 +255,35 @@ mod linux {
         for model in &models {
             check_pointer(&client, &provider, model, header.clone()).await?;
         }
-        let (missing, verified_files, available_bytes) = tauri::async_runtime::spawn_blocking(move || {
-            let root = fs::Anchor::open(&models_root)?;
-            root.writable()?;
-            let available = root.available_bytes()?;
-            let mut missing = Vec::new();
-            let mut verified = Vec::new();
-            let mut total = 0u64;
-            for model in models {
-                let target = models_root.join(&model.directory);
-                let anchor = fs::Anchor::open(&target)?;
-                anchor.writable()?;
-                if anchor.0.metadata().map_err(|e| e.to_string())?.dev()
-                    != root.0.metadata().map_err(|e| e.to_string())?.dev()
-                {
-                    return Err("H3 profile requires a single model filesystem".into());
+        let (missing, verified_files, available_bytes) =
+            tauri::async_runtime::spawn_blocking(move || {
+                let root = fs::Anchor::open(&models_root)?;
+                root.writable()?;
+                let available = root.available_bytes()?;
+                let mut missing = Vec::new();
+                let mut verified = Vec::new();
+                let mut total = 0u64;
+                for model in models {
+                    let target = models_root.join(&model.directory);
+                    let anchor = fs::Anchor::open(&target)?;
+                    anchor.writable()?;
+                    if anchor.0.metadata().map_err(|e| e.to_string())?.dev()
+                        != root.0.metadata().map_err(|e| e.to_string())?.dev()
+                    {
+                        return Err("H3 profile requires a single model filesystem".into());
+                    }
+                    if existing(&anchor, &model)? {
+                        verified.push(model.name()?.to_owned());
+                    } else {
+                        total = total.saturating_add(model.bytes);
+                        missing.push((target, model));
+                    }
                 }
-                if existing(&anchor, &model)? {
-                    verified.push(model.name()?.to_owned());
-                } else {
-                    total = total.saturating_add(model.bytes);
-                    missing.push((target, model));
-                }
-            }
-            cloud_capacity(root.available_bytes()?, total)?;
-            Ok::<_, String>((missing, verified, available))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+                cloud_capacity(root.available_bytes()?, total)?;
+                Ok::<_, String>((missing, verified, available))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
 
         let mut groups: std::collections::BTreeMap<PathBuf, Vec<Resource>> = Default::default();
         let mut missing_bytes = 0u64;
@@ -278,9 +292,18 @@ mod linux {
             groups.entry(target).or_default().push(model.resource()?);
         }
         {
-            let mut i = engine.inner.lock().map_err(|_| "Download state unavailable")?;
-            if i.worker || i.jobs.iter().any(|job| job.state != "succeeded"
-                && job.resources.iter().any(|res| res.id.starts_with("cloud-h3:")))
+            let mut i = engine
+                .inner
+                .lock()
+                .map_err(|_| "Download state unavailable")?;
+            if i.worker
+                || i.jobs.iter().any(|job| {
+                    job.state != "succeeded"
+                        && job
+                            .resources
+                            .iter()
+                            .any(|res| res.id.starts_with("cloud-h3:"))
+                })
             {
                 return Err("Resume or clear the previous H3 queue in Library before reviewing a new profile".into());
             }
@@ -305,7 +328,12 @@ mod linux {
                 authenticated,
             })?);
         }
-        Ok(Review { plans, verified_files, missing_bytes, available_bytes })
+        Ok(Review {
+            plans,
+            verified_files,
+            missing_bytes,
+            available_bytes,
+        })
     }
 
     #[cfg(test)]
@@ -340,11 +368,26 @@ pub async fn native_download_cloud_h3_plan(
 ) -> Result<Review, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::review(&engine, &install, &auth, profile, license_accepted, authenticated).await
+        linux::review(
+            &engine,
+            &install,
+            &auth,
+            profile,
+            license_accepted,
+            authenticated,
+        )
+        .await
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (engine, install, auth, profile, license_accepted, authenticated);
+        let _ = (
+            engine,
+            install,
+            auth,
+            profile,
+            license_accepted,
+            authenticated,
+        );
         Err("H3 cloud profiles require Linux RunPod mode".into())
     }
 }

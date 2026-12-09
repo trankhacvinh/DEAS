@@ -313,5 +313,20 @@
   "library.stopBatch": "중지",
   "library.favoriteAction": "즐겨찾기에 추가",
   "library.unfavoriteAction": "즐겨찾기에서 제거",
-  "library.noFavorites": "아직 즐겨찾기가 없습니다. 라이브러리에 별표를 추가하거나 Studio 카드를 마우스 오른쪽 버튼으로 클릭하세요."
+  "library.noFavorites": "아직 즐겨찾기가 없습니다. 라이브러리에 별표를 추가하거나 Studio 카드를 마우스 오른쪽 버튼으로 클릭하세요.",
+  "downloads.cloudH3.title": "RunPod · MiniMax H3 최소 모델 프로필(실험적)",
+  "downloads.cloudH3.intro": "선택한 체크포인트와 공용 구성 요소만 사용합니다. GPU 추론은 아직 검증되지 않았습니다.",
+  "downloads.cloudH3.profile": "프로필",
+  "downloads.cloudH3.balanced": "균형 Q4_K_M · 28.16 GB",
+  "downloads.cloudH3.quality": "품질 후보 Q8_0 · 34.03 GB",
+  "downloads.cloudH3.licenseNotice": "사용 전에 게시자의 모델 카드에서 MiniMax H3 Community License Agreement를 확인하세요. 별도 허가가 없으면 EU, 영국, 한국, 미국은 제외됩니다. 사용 자격과 실제 배포 위치를 확인하세요.",
+  "downloads.cloudH3.licenseSource": "라이선스 출처: https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+  "downloads.cloudH3.accept": "현재 라이선스를 검토했으며 사용 및 배포가 허용됨을 확인합니다.",
+  "downloads.cloudH3.auth": "필요하면 설정된 Hugging Face 인증 정보 사용",
+  "downloads.cloudH3.review": "파일 및 디스크 공간 확인",
+  "downloads.cloudH3.checking": "소스 포인터와 로컬 SHA-256을 확인 중입니다. 기존 대용량 파일 검증에 시간이 걸릴 수 있습니다.",
+  "downloads.cloudH3.missing": "누락: {missing} · 사용 가능: {available} (이진 단위)",
+  "downloads.cloudH3.verified": "검증된 기존 파일 {count}개를 재사용합니다.",
+  "downloads.cloudH3.queue": "확인하고 누락 파일을 대기열에 추가",
+  "downloads.cloudH3.present": "모든 프로필 파일이 존재하며 검증되었습니다."
 }

@@ -313,5 +313,20 @@
   "library.stopBatch": "Stop",
   "library.favoriteAction": "Add to favorites",
   "library.unfavoriteAction": "Remove from favorites",
-  "library.noFavorites": "No favorites here yet. Add a star in Library or right-click a Studio card."
+  "library.noFavorites": "No favorites here yet. Add a star in Library or right-click a Studio card.",
+  "downloads.cloudH3.title": "RunPod · MiniMax H3 minimal model profiles (experimental)",
+  "downloads.cloudH3.intro": "Only the selected checkpoint and shared companions. GPU inference has not been accepted.",
+  "downloads.cloudH3.profile": "Profile",
+  "downloads.cloudH3.balanced": "Balanced Q4_K_M · 28.16 GB",
+  "downloads.cloudH3.quality": "Quality candidate Q8_0 · 34.03 GB",
+  "downloads.cloudH3.licenseNotice": "Read the MiniMax H3 Community License Agreement on the publisher model card before use. The EU, UK, South Korea and US are excluded unless separately authorized. Verify both your eligibility and the actual deployment location.",
+  "downloads.cloudH3.licenseSource": "License source: https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+  "downloads.cloudH3.accept": "I have reviewed the current license and confirm that my use and deployment are authorized.",
+  "downloads.cloudH3.auth": "Use my configured Hugging Face credential if required",
+  "downloads.cloudH3.review": "Review files and disk space",
+  "downloads.cloudH3.checking": "Checking source pointers and local SHA-256. Large existing files may take time to verify.",
+  "downloads.cloudH3.missing": "Missing: {missing} · Available: {available} (binary units)",
+  "downloads.cloudH3.verified": "{count} verified existing files will be reused.",
+  "downloads.cloudH3.queue": "Confirm and queue missing files",
+  "downloads.cloudH3.present": "All profile files are present and verified."
 }

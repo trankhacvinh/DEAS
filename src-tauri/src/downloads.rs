@@ -1,7 +1,7 @@
 //! Optional staged data downloads. Catalogs never grant execution or credential access.
+pub mod cloud_h3;
 #[path = "downloads/fs.rs"]
 pub(crate) mod fs;
-pub mod cloud_h3;
 #[path = "downloads_models.rs"]
 pub mod models;
 #[path = "downloads_providers.rs"]

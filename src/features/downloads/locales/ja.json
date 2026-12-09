@@ -315,5 +315,20 @@
   "library.selectModel": "{name}を選択",
   "library.favoriteAction": "お気に入りに追加",
   "library.unfavoriteAction": "お気に入りから削除",
-  "library.noFavorites": "お気に入りはまだありません。ライブラリの星かStudioカードの右クリックから追加できます。"
+  "library.noFavorites": "お気に入りはまだありません。ライブラリの星かStudioカードの右クリックから追加できます。",
+  "downloads.cloudH3.title": "RunPod · MiniMax H3 最小モデルプロファイル（実験的）",
+  "downloads.cloudH3.intro": "選択したチェックポイントと共通コンポーネントのみ。GPU推論は未検証です。",
+  "downloads.cloudH3.profile": "プロファイル",
+  "downloads.cloudH3.balanced": "バランス Q4_K_M · 28.16 GB",
+  "downloads.cloudH3.quality": "品質候補 Q8_0 · 34.03 GB",
+  "downloads.cloudH3.licenseNotice": "利用前に配布元のモデルカードで MiniMax H3 Community License Agreement を確認してください。別途許可がない限り、EU、英国、韓国、米国は対象外です。利用資格と実際のデプロイ先を確認してください。",
+  "downloads.cloudH3.licenseSource": "ライセンス: https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+  "downloads.cloudH3.accept": "最新のライセンスを確認し、利用およびデプロイが許可されていることを確認しました。",
+  "downloads.cloudH3.auth": "必要に応じて設定済みの Hugging Face 認証情報を使用",
+  "downloads.cloudH3.review": "ファイルとディスク空き容量を確認",
+  "downloads.cloudH3.checking": "ソースポインタとローカル SHA-256 を確認中です。大きな既存ファイルの検証には時間がかかる場合があります。",
+  "downloads.cloudH3.missing": "不足: {missing} · 空き容量: {available}（2進単位）",
+  "downloads.cloudH3.verified": "検証済みの既存ファイル {count} 件を再利用します。",
+  "downloads.cloudH3.queue": "確認して不足ファイルをキューに追加",
+  "downloads.cloudH3.present": "すべてのプロファイルファイルが存在し、検証済みです。"
 }

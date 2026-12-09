@@ -313,5 +313,20 @@
   "library.stopBatch": "停止",
   "library.favoriteAction": "添加到收藏",
   "library.unfavoriteAction": "取消收藏",
-  "library.noFavorites": "暂无收藏。可在模型库点击星标，或右键单击 Studio 卡片添加。"
+  "library.noFavorites": "暂无收藏。可在模型库点击星标，或右键单击 Studio 卡片添加。",
+  "downloads.cloudH3.title": "RunPod · MiniMax H3 最小模型配置（实验性）",
+  "downloads.cloudH3.intro": "仅包含所选检查点及共享组件。GPU 推理尚未验收。",
+  "downloads.cloudH3.profile": "配置",
+  "downloads.cloudH3.balanced": "均衡 Q4_K_M · 28.16 GB",
+  "downloads.cloudH3.quality": "质量候选 Q8_0 · 34.03 GB",
+  "downloads.cloudH3.licenseNotice": "使用前请阅读发布者模型卡上的 MiniMax H3 Community License Agreement。除非另获授权，否则欧盟、英国、韩国和美国不在许可范围内。请核实使用资格和实际部署地点。",
+  "downloads.cloudH3.licenseSource": "许可证来源：https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+  "downloads.cloudH3.accept": "我已查阅当前许可证，并确认我的使用和部署获得授权。",
+  "downloads.cloudH3.auth": "如有需要，使用已配置的 Hugging Face 凭据",
+  "downloads.cloudH3.review": "检查文件和磁盘空间",
+  "downloads.cloudH3.checking": "正在检查源指针和本地 SHA-256。验证大型现有文件可能需要时间。",
+  "downloads.cloudH3.missing": "缺少：{missing} · 可用：{available}（二进制单位）",
+  "downloads.cloudH3.verified": "将复用 {count} 个已验证的现有文件。",
+  "downloads.cloudH3.queue": "确认并将缺少的文件加入队列",
+  "downloads.cloudH3.present": "所有配置文件均已存在并通过验证。"
 }
