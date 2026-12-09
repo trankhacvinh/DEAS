@@ -1,0 +1,24 @@
+# RunPod desktop development preview (Phase 1B)
+
+This is an experimental packaging layer for the native DEAS Linux desktop, not a completed AI workstation. See [the engineering plan](RUNPOD-PLAN.md). No model weights, pre-provisioned Python/PyTorch environment, cloud GPU rebind or browser file transfer are implemented here. Do not rent a paid GPU merely to test this stage.
+
+The image builds the native Debian bundle with npm's lockfile and Cargo's locked dependencies on Ubuntu 24.04, then installs it alongside WebKitGTK, libmpv, GStreamer, Xvfb, Openbox, x11vnc, websockify, Nginx and Supervisor. It preserves upstream Tauri IPC and does not patch application or backend source. Build image tags and Ubuntu packages still need digest/version locking before stable promotion.
+
+## Local developer test (Linux amd64)
+From the repository root:
+```bash
+docker build -f deploy/runpod/Dockerfile -t deas-desktop:dev .
+read -rs -p 'Desktop password (16–72 bytes): ' DEAS_PASSWORD; echo
+export DEAS_PASSWORD
+docker run --rm --name deas-desktop -p 127.0.0.1:8080:8080 \
+  --shm-size=512m -e DEAS_PASSWORD -v deas-desktop-data:/workspace deas-desktop:dev
+```
+Open http://127.0.0.1:8080 and authenticate as user **deas**. The password is required and has no default. Use HTTPS for any remote deployment. For an alternative local port, set DEAS_ALLOWED_ORIGIN to its exact browser origin. Run the smoke script from another terminal with the same password in its environment; inspect Docker health and logs. Never commit real credentials.
+
+## RunPod candidate configuration (not accepted)
+Only expose 8080 as HTTP, never as direct public TCP. Set DEAS_PASSWORD through the platform secret facility, mount data at /workspace, and use the HTTPS proxy URL for this Pod. The exact allowed WebSocket origin defaults to the standard RunPod proxy URL when RUNPOD_POD_ID is present; otherwise explicitly set DEAS_ALLOWED_ORIGIN. Do not expose 5900, 6080, SSH or ComfyUI. Persistent storage and permissions must be checked on actual RunPod. No final template or stable image exists yet.
+
+The application runs as UID 10001. It uses private owned directories under /workspace/deas/profile for XDG and HOME. Existing files are never recursively chowned. The environment installer still defaults to a directory next to the installed binary; selecting a writable environment directory is necessary until Phase 1C. Do not install an AI environment for a desktop-only smoke test. Provider credential vault behavior, WebKit sandbox compatibility on RunPod, media playback, reconnect, storage lifecycle and GPU operation require separate acceptance. The application is not run as root and the WebKit sandbox is not explicitly disabled.
+
+## Diagnostic boundaries
+Container health checks Supervisor processes, a visible native DEAS window title and unauthenticated HTTP rejection. The CPU smoke script additionally checks correct/wrong credentials, cross-origin rejection and real RFB handshake through Nginx/WebSocket. These checks do not prove every native UI feature, model generation or a real browser reconnect. DEAS's central logs and container process logs are separate; never log credentials. If a process fails, inspect container logs and do not relax isolation or use a privileged container as an automatic workaround.
