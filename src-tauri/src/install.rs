@@ -2705,6 +2705,18 @@ async fn update(
     );
     Ok(())
 }
+// A prepared runtime is not an approved installation. The actual hardware and
+// core/node probes must succeed before the standard install manifest is written.
+#[derive(Debug, Serialize, Deserialize)]
+struct PreparedRuntime {
+    revision: String,
+    gguf_revision: Option<String>,
+    hyperflow_revision: Option<String>,
+    dials_revision: Option<String>,
+    preview_revision: Option<String>,
+    node_revision: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn packages(
     plan: &Plan,
@@ -2714,11 +2726,32 @@ async fn packages(
     comfy: &Path,
     revision: String,
     fresh_venv: bool,
-    // false: install against the existing checkouts without upgrading other packages.
     upgrade: bool,
     inner: &Arc<Mutex<Inner>>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let prepared = prepare_packages(
+        plan, git, root, uv, comfy, revision, fresh_venv, upgrade, "main", inner, cancel,
+    )
+    .await?;
+    verify_prepared(plan, root, comfy, prepared, inner, cancel).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_packages(
+    plan: &Plan,
+    git: &Path,
+    root: &Path,
+    uv: &Path,
+    comfy: &Path,
+    revision: String,
+    fresh_venv: bool,
+    // false: install against the existing checkouts without upgrading other packages.
+    upgrade: bool,
+    node_ref: &str,
+    inner: &Arc<Mutex<Inner>>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<PreparedRuntime, String> {
     step(inner, "venv");
     let venv = root.join("venv");
     let python = root.join(VENV_PYTHON);
@@ -2986,7 +3019,7 @@ async fn packages(
         }
         let node = nodes.join("ComfyUI-DaSiWa-Nodes");
         node_revision = Some(if upgrade {
-            checkout(git, NODEPACK, "main", &node, root, inner, cancel).await?
+            checkout(git, NODEPACK, node_ref, &node, root, inner, cancel).await?
         } else {
             head(git, &node, root, inner, cancel).await?
         });
@@ -3056,6 +3089,35 @@ async fn packages(
             }
         }
     }
+    Ok(PreparedRuntime {
+        revision,
+        gguf_revision,
+        hyperflow_revision,
+        dials_revision,
+        preview_revision,
+        node_revision,
+    })
+}
+
+async fn verify_prepared(
+    plan: &Plan,
+    root: &Path,
+    comfy: &Path,
+    prepared: PreparedRuntime,
+    inner: &Arc<Mutex<Inner>>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let PreparedRuntime {
+        revision,
+        gguf_revision,
+        hyperflow_revision,
+        dials_revision,
+        preview_revision,
+        node_revision,
+    } = prepared;
+    let python = root.join(VENV_PYTHON);
+    let py = python.to_str().ok_or("Python path must be UTF-8")?;
+    let selected = plan.torch.as_ref().ok_or("Missing planned Torch profile")?;
     step(inner, "verify");
     let profile_json = serde_json::to_string(selected).map_err(|e| e.to_string())?;
     let hardware_json = serde_json::to_string(&plan.hardware).map_err(|e| e.to_string())?;
@@ -3136,6 +3198,12 @@ async fn packages(
     )?;
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[path = "install_cloud.rs"]
+mod cloud;
+#[cfg(target_os = "linux")]
+pub use cloud::cloud_seed_cli;
 
 #[cfg(test)]
 mod tests {

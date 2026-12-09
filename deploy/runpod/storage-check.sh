@@ -27,4 +27,18 @@ case "$mode" in
         echo "WARNING: temporary/preview data may be lost when the Pod is terminated; export results before termination"
         ;;
 esac
+if [[ "${DEAS_USE_PREBUILT_SEED:-0}" == 1 ]]; then
+    envroot="$root/environment"
+    if [[ -L "$envroot" ]]; then
+        echo "DEAS seed: refusing symlink environment" >&2; exit 1
+    fi
+    if [[ ! -e "$envroot" ]]; then
+        # Trusted, image-owned archive; restore at the identical absolute path.
+        # No weight files and no package downloads on the Pod.
+        tar --no-same-owner -xzf /opt/deas-runpod/environment.tar.gz -C "$root"
+    fi
+    if [[ ! -f "$envroot/deas-install.json" ]]; then
+        /usr/bin/deas --cloud-finalize-seed
+    fi
+fi
 exec /usr/bin/supervisord -n -c /opt/deas-runpod/supervisord.conf

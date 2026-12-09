@@ -141,11 +141,12 @@ pub fn select(h: &Hardware) -> Result<Torch, String> {
     }
     // Go config global/min_cuda_for_50xx=13.2; effectiveNVIDIACUDA maps
     // all 13.x to the complete cu130 trio (including stable-ABI Audio 2.11).
-    Ok(profile(
-        ["2.14.1", "0.29.1", "2.11.0"],
-        "cu130",
-        Some("13.0"),
-    ))
+    Ok(modern_nvidia())
+}
+
+/// Build-time package selection only; does not claim that any GPU exists.
+pub(crate) fn modern_nvidia() -> Torch {
+    profile(["2.14.1", "0.29.1", "2.11.0"], "cu130", Some("13.0"))
 }
 /// Dotted driver/toolkit version as number components. An unparsable version is a gate
 /// failure, never a silent pass; the driver string comes from `nvidia-smi`, not the frontend.
@@ -254,7 +255,9 @@ pub(crate) fn cloud_rebind_candidate<'a>(
     };
     start_hardware_gate(recorded, installed.cuda.as_deref(), candidate)?;
     if select(&candidate.hardware())? != *installed {
-        return Err("NVIDIA_GPU: cloud GPU requires a different PyTorch profile; re-plan explicitly".into());
+        return Err(
+            "NVIDIA_GPU: cloud GPU requires a different PyTorch profile; re-plan explicitly".into(),
+        );
     }
     Ok(Some(candidate))
 }
@@ -796,18 +799,14 @@ mod cloud_rebind_tests {
             &[next.clone(), gpu("GPU-other", "12.0", "615.1")]
         )
         .is_err());
-        assert!(cloud_rebind_candidate(
-            &recorded,
-            &installed,
-            &[gpu("GPU-new", "8.9", "615.1")]
-        )
-        .is_err());
-        assert!(cloud_rebind_candidate(
-            &recorded,
-            &installed,
-            &[gpu("GPU-new", "12.0", "570.1")]
-        )
-        .is_err());
+        assert!(
+            cloud_rebind_candidate(&recorded, &installed, &[gpu("GPU-new", "8.9", "615.1")])
+                .is_err()
+        );
+        assert!(
+            cloud_rebind_candidate(&recorded, &installed, &[gpu("GPU-new", "12.0", "570.1")])
+                .is_err()
+        );
         assert!(cloud_rebind_candidate(&recorded, &cpu(), &visible).is_err());
         assert!(cloud_rebind_candidate(
             &recorded,

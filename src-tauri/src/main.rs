@@ -8,6 +8,16 @@ fn main() {
     #[cfg(target_os = "linux")]
     linux_startup::normalize_umask();
     #[cfg(target_os = "linux")]
+    if let Some(result) = deas::install::cloud_seed_cli() {
+        match result {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("DEAS cloud seed: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
     linux_startup::configure();
     #[cfg(target_os = "linux")]
     linux_startup::provide_gstreamer_plugins();

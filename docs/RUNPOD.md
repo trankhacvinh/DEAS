@@ -29,3 +29,22 @@ The image opts into cloud integration with DEAS_RUNPOD_CLOUD=1. The native insta
 Set DEAS_STORAGE_MODE to persistent (requires /workspace mount), temporary or preview (default for CPU tests). The operator must select the correct RunPod storage type: both local Pod volume disks and Network Volumes may be mounted at /workspace, so the mount check alone cannot prove durability. A marker refuses accidental mode changes. A nonblocking advisory file lock is held for the supervised session; distributed filesystem lock semantics must be tested on RunPod. The log reports measured filesystem capacity and warns for temporary/preview storage. No fixed disk capacity is imposed. Do not attach the same volume to multiple active Pods.
 
 Prebuilt AI runtime, startup CUDA computation, automatic recovery without saved UI preferences, safe browser file transfer and H3 profiles remain unimplemented. This is still a desktop development image, not a GPU-ready release.
+
+## Experimental prebuilt seed (not accepted)
+The native package installation has been split from live verification. The separate
+`deploy/runpod/Dockerfile.seed` builds against the desktop image from the same source commit
+(use an immutable digest). It pins ComfyUI and DaSiWa Git revisions and uses the same
+native package installer and embedded uv checksum. It creates a dependency seed only,
+with no GPU identity and no approved install manifest. The seed is archived at build
+time; on a fresh Pod it is extracted to the same absolute path under the volume lock.
+The native finalizer checks live hardware, source revisions, framework computation and
+core/node registration before writing the native manifest. A failed or interrupted
+finalization is retained and requires explicit repair; nothing is auto-wiped.
+
+The experimental seed still requires a manual first "Use existing" approval in the UI.
+The seed archive and extracted runtime consume storage; measure both before choosing
+a smaller container disk or claiming the 100 GB target. The archive approach avoids
+network reinstallation but duplicates runtime bytes across image and volume; models
+are never duplicated or bundled. Exact Python patch and transitive package versions,
+archive size, no-network finalization and real GPU acceptance remain open.
+No seed image has been built or published yet.
