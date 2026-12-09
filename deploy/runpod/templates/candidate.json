@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "status": "not-deployable-until-acceptance",
+  "name": "DEAS Cloud - RTX 5090 candidate",
+  "image": "ghcr.io/trankhacvinh/deas-runpod:seed-sha-<accepted-commit>",
+  "gpu": {
+    "model": "NVIDIA GeForce RTX 5090",
+    "count": 1,
+    "vramGB": 32
+  },
+  "recommendedRamGB": 64,
+  "containerDiskGBProvisional": 40,
+  "volumeMountPath": "/workspace",
+  "ports": [
+    {
+      "port": 8080,
+      "protocol": "http"
+    }
+  ],
+  "ssh": false,
+  "jupyter": false,
+  "env": {
+    "DEAS_STORAGE_MODE": "persistent",
+    "DEAS_PASSWORD": "<required deployment secret, 16-72 bytes>",
+    "DEAS_RUNPOD_CLOUD": "1"
+  },
+  "storageModes": [
+    {
+      "mode": "persistent",
+      "networkVolumeGB": 100,
+      "volumeDiskGB": 0,
+      "retention": "Network Volume survives Pod termination; storage billing continues"
+    },
+    {
+      "mode": "temporary",
+      "networkVolumeGB": 0,
+      "volumeDiskGB": 100,
+      "retention": "Pod volume disk is deleted on termination"
+    }
+  ],
+  "notes": [
+    "Descriptive configuration only, not a RunPod API payload.",
+    "Use an accepted immutable image digest after CI and GPU acceptance.",
+    "Check actual container/volume disk sizes and region eligibility before allocation."
+  ]
+}

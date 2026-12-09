@@ -1,0 +1,33 @@
+import {afterEach,expect,test,vi} from 'vitest';
+import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {invoke} from '@tauri-apps/api/core';
+import {CloudH3Profile} from './CloudH3Profile';
+vi.mock('@tauri-apps/api/core',()=>({invoke:vi.fn(),isTauri:()=>true}));
+afterEach(()=>{cleanup();vi.resetAllMocks();});
+const plan={id:'profile-plan',target:'/models/vae',resources:[],totalKnownBytes:10,unknownSizeCount:0,warnings:[],canExecute:true};
+const review={plans:[plan],verifiedFiles:['existing.gguf'],missingBytes:10,availableBytes:100};
+test('license and separate queue confirmation are required',async()=>{
+ const onStatus=vi.fn();
+ vi.mocked(invoke).mockImplementation(async command=>command==='native_download_cloud_h3_plan'?review:{state:'running'});
+ render(<CloudH3Profile disabled={false} onStatus={onStatus}/>);
+ fireEvent.click(screen.getByText(/RunPod · MiniMax H3/));
+ const button=screen.getByRole('button',{name:'Review files and disk space'});
+ expect(button).toHaveProperty('disabled',true);
+ fireEvent.click(screen.getByLabelText(/I have reviewed the current license/));
+ fireEvent.click(button);
+ const confirm=await screen.findByRole('button',{name:'Confirm and queue missing files'});
+ expect(invoke).toHaveBeenCalledWith('native_download_cloud_h3_plan',{profile:'h3-balanced',licenseAccepted:true,authenticated:false});
+ expect(invoke).not.toHaveBeenCalledWith('native_download_start_queue',expect.anything());
+ fireEvent.click(confirm);fireEvent.click(confirm);
+ await waitFor(()=>expect(onStatus).toHaveBeenCalledTimes(1));
+ expect(invoke).toHaveBeenCalledWith('native_download_start_queue',{planIds:['profile-plan'],confirmed:true});
+});
+test('failed pointer verification cannot enqueue weights',async()=>{
+ vi.mocked(invoke).mockRejectedValue(new Error('H3 immutable source pointer does not match'));
+ render(<CloudH3Profile disabled={false} onStatus={vi.fn()}/>);
+ fireEvent.click(screen.getByText(/RunPod · MiniMax H3/));
+ fireEvent.click(screen.getByLabelText(/I have reviewed the current license/));
+ fireEvent.click(screen.getByRole('button',{name:'Review files and disk space'}));
+ expect(await screen.findByRole('alert')).toBeTruthy();
+ expect(screen.queryByRole('button',{name:'Confirm and queue missing files'})).toBeNull();
+});
