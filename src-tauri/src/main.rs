@@ -135,6 +135,7 @@ fn main() {
             deas::native_download_import_catalog,
             deas::native_download_browse,
             deas::native_download_plan,
+            deas::downloads::cloud_h3::native_download_cloud_h3_plan,
             deas::native_download_start,
             deas::native_download_start_queue,
             deas::native_download_resume,
