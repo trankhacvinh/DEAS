@@ -239,6 +239,26 @@ pub fn start_hardware_gate(
     )))
 }
 
+/// Cloud-only automatic rebind: never guess among multiple cards or change architecture/profile.
+/// The caller must already have an approved, stopped environment. No files are changed here.
+pub(crate) fn cloud_rebind_candidate<'a>(
+    recorded: &Hardware,
+    installed: &Torch,
+    visible: &'a [Gpu],
+) -> Result<Option<&'a Gpu>, String> {
+    if visible.iter().any(|gpu| gpu.uuid == recorded.uuid) {
+        return Ok(None);
+    }
+    let [candidate] = visible else {
+        return Err("NVIDIA_GPU: cloud rebind requires exactly one visible GPU when the recorded card is absent".into());
+    };
+    start_hardware_gate(recorded, installed.cuda.as_deref(), candidate)?;
+    if select(&candidate.hardware())? != *installed {
+        return Err("NVIDIA_GPU: cloud GPU requires a different PyTorch profile; re-plan explicitly".into());
+    }
+    Ok(Some(candidate))
+}
+
 fn version(spec: &str) -> Vec<u32> {
     let number = spec.split_once("==").map_or("", |(_, v)| v);
     number.split('.').map(|p| p.parse().unwrap_or(0)).collect()
@@ -741,5 +761,60 @@ mod tests {
         assert!(run_probe("/usr/bin/yes", Duration::from_millis(100)).is_err());
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(run_probe("/nonexistent/nvidia-smi", Duration::from_millis(100)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cloud_rebind_tests {
+    use super::*;
+
+    fn gpu(id: &str, cc: &str, driver: &str) -> Gpu {
+        Gpu {
+            vendor: "NVIDIA".into(),
+            name: "NVIDIA test GPU".into(),
+            uuid: id.into(),
+            driver_version: driver.into(),
+            compute_capability: cc.into(),
+            memory_total_mib: 32768,
+        }
+    }
+
+    #[test]
+    fn cloud_rebind_accepts_only_single_compatible_replacement() {
+        let recorded = gpu("GPU-old", "12.0", "580.1").hardware();
+        let installed = select(&recorded).unwrap();
+        let next = gpu("GPU-new", "12.0", "615.1");
+        let visible = [next.clone()];
+        assert_eq!(
+            cloud_rebind_candidate(&recorded, &installed, &visible).unwrap(),
+            Some(&next)
+        );
+        assert!(cloud_rebind_candidate(&recorded, &installed, &[]).is_err());
+        assert!(cloud_rebind_candidate(
+            &recorded,
+            &installed,
+            &[next.clone(), gpu("GPU-other", "12.0", "615.1")]
+        )
+        .is_err());
+        assert!(cloud_rebind_candidate(
+            &recorded,
+            &installed,
+            &[gpu("GPU-new", "8.9", "615.1")]
+        )
+        .is_err());
+        assert!(cloud_rebind_candidate(
+            &recorded,
+            &installed,
+            &[gpu("GPU-new", "12.0", "570.1")]
+        )
+        .is_err());
+        assert!(cloud_rebind_candidate(&recorded, &cpu(), &visible).is_err());
+        assert!(cloud_rebind_candidate(
+            &recorded,
+            &installed,
+            &[gpu("GPU-old", "12.0", "615.1"), next]
+        )
+        .unwrap()
+        .is_none());
     }
 }

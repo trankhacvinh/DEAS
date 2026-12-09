@@ -27,7 +27,7 @@ FROM ubuntu:24.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=build /packages/deas.deb /tmp/deas.deb
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    /tmp/deas.deb ca-certificates git curl python3 tini gosu supervisor \
+    /tmp/deas.deb ca-certificates git curl python3 tini gosu supervisor util-linux \
     nginx apache2-utils xvfb xauth x11-utils xdotool openbox x11vnc novnc websockify \
     dbus-x11 dbus-daemon xdg-utils fonts-dejavu-core libmpv2 ffmpeg \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
@@ -38,7 +38,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && test -f /usr/share/novnc/vnc.html \
     && command -v deas
 COPY deploy/runpod/entrypoint.sh deploy/runpod/wait-display.sh deploy/runpod/healthcheck.sh \
-     deploy/runpod/supervisord.conf deploy/runpod/nginx.conf /opt/deas-runpod/
+     deploy/runpod/storage-check.sh deploy/runpod/supervisord.conf deploy/runpod/nginx.conf /opt/deas-runpod/
 RUN chmod 755 /opt/deas-runpod/*.sh
 ENV DISPLAY=:99 XAUTHORITY=/run/deas/Xauthority \
     HOME=/workspace/deas/profile/home \
@@ -47,7 +47,8 @@ ENV DISPLAY=:99 XAUTHORITY=/run/deas/Xauthority \
     XDG_CACHE_HOME=/workspace/deas/profile/cache \
     XDG_RUNTIME_DIR=/run/deas/xdg TMPDIR=/run/deas/tmp \
     GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    DEAS_RUNPOD_CLOUD=1 DEAS_STORAGE_MODE=preview
 EXPOSE 8080
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=15s --timeout=10s --start-period=90s --retries=3 CMD ["/opt/deas-runpod/healthcheck.sh"]

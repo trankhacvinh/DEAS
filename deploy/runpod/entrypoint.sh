@@ -36,6 +36,13 @@ owned_dir() {
     (( (8#$mode & 0022) == 0 )) || fail "directory must not be group/world writable: $p"
 }
 owned_dir /workspace/deas
+case "${DEAS_STORAGE_MODE:-preview}" in
+    preview|temporary) ;;
+    persistent)
+        mountpoint -q /workspace || fail "persistent mode requires a mounted /workspace; refusing container-disk fallback"
+        ;;
+    *) fail "DEAS_STORAGE_MODE must be preview, temporary or persistent" ;;
+esac
 owned_dir /workspace/deas/profile
 for p in home config data cache; do owned_dir "/workspace/deas/profile/$p"; done
 # Runtime-only directory is not under the user's data mount.
@@ -51,4 +58,8 @@ chown 10001:10001 /run/deas/origin.conf
 gosu deas sh -c 'touch "$XAUTHORITY"; chmod 600 "$XAUTHORITY"; xauth add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$(mcookie)"'
 gosu deas nginx -t -c /opt/deas-runpod/nginx.conf -p /run/deas/
 printf 'DEAS desktop: starting authenticated browser desktop on port 8080\n'
-exec gosu deas supervisord -n -c /opt/deas-runpod/supervisord.conf
+# Hold the lock in flock's parent process for the whole supervised session; the
+# child does not inherit the lock FD. Unsupported locking fails closed.
+[[ ! -L /workspace/deas/.pod-lock ]] || fail "refusing symlink lock file"
+exec gosu deas flock --exclusive --nonblock --close /workspace/deas/.pod-lock \
+    /opt/deas-runpod/storage-check.sh

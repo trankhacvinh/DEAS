@@ -94,9 +94,29 @@ fn recommend(
 pub async fn native_install_defaults() -> Result<InstallDefaults, String> {
     let executable =
         std::env::current_exe().map_err(|e| format!("Cannot locate executable: {e}"))?;
-    tauri::async_runtime::spawn_blocking(move || recommend(&executable, torch_profile::probe_all()))
-        .await
-        .map_err(|e| format!("Default recommendation worker failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let cloud = cfg!(target_os = "linux")
+            && std::env::var("DEAS_RUNPOD_CLOUD").as_deref() == Ok("1");
+        // The recommender only uses the executable's parent; use the cloud data root
+        // instead and retain the same hardware detection and existing-folder warnings.
+        let location = if cloud {
+            Path::new("/workspace/deas/deas")
+        } else {
+            executable.as_path()
+        };
+        let mut defaults = recommend(location, torch_profile::probe_all())?;
+        if cloud {
+            defaults.storage_path = "/workspace/deas/environment".into();
+            // The recommender's old sibling name is not the cloud environment name.
+            defaults.warnings.retain(|warning| !warning.starts_with("Default environment already exists;"));
+            if Path::new(&defaults.storage_path).symlink_metadata().is_ok() {
+                defaults.warnings.push("Default cloud environment already exists; DEAS will check it for reuse. It is never reinstalled or wiped automatically.".into());
+            }
+        }
+        Ok(defaults)
+    })
+    .await
+    .map_err(|e| format!("Default recommendation worker failed: {e}"))?
 }
 
 #[cfg(test)]

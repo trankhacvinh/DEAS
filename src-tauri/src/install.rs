@@ -464,7 +464,52 @@ impl Engine {
         }
         Ok(())
     }
+    /// Cloud rebind is opt-in, limited to the dedicated managed environment, and reuses
+    /// the ordinary GPU selection transaction. The desktop default is unchanged.
+    fn cloud_rebind_before_start(&self) -> Result<(), String> {
+        if !cfg!(target_os = "linux")
+            || std::env::var("DEAS_RUNPOD_CLOUD").as_deref() != Ok("1")
+            || self.backend.active()
+        {
+            return Ok(());
+        }
+        let Some(plan) = self.approved_plan() else {
+            return Ok(());
+        };
+        if !matches!(plan.request.backend, Backend::Nvidia)
+            || Path::new(&plan.request.storage_path) != Path::new("/workspace/deas/environment")
+        {
+            return Ok(());
+        }
+        let recorded = plan
+            .hardware
+            .as_ref()
+            .ok_or("Cloud environment has no recorded NVIDIA hardware")?;
+        let installed = plan
+            .torch
+            .as_ref()
+            .ok_or("Cloud environment has no installed PyTorch profile")?;
+        let visible = torch_profile::probe_all()?;
+        if let Some(candidate) =
+            torch_profile::cloud_rebind_candidate(recorded, installed, &visible)?
+        {
+            self.backend_set_gpu(&candidate.uuid)?;
+            crate::logs::push(
+                crate::logs::Source::Deas,
+                "INFO cloud.gpu: compatible replacement GPU selected without reinstall",
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn backend_start(&self) -> Result<crate::backend::Status, String> {
+        self.cloud_rebind_before_start().map_err(|error| {
+            crate::logs::push(
+                crate::logs::Source::Deas,
+                &format!("ERROR cloud.gpu: {error}"),
+            );
+            error
+        })?;
         let g = lock(&self.inner);
         if g.status.state == "running" {
             return Err("Provisioning is still running".into());

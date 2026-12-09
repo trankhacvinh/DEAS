@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: runpod-desktop-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   desktop:
@@ -54,6 +54,14 @@ jobs:
           done
           test "$(docker inspect --format '{{.State.Health.Status}}' deas-smoke)" = healthy
           python3 deploy/runpod/tests/smoke.py
+          # An identical volume must not be opened by a second desktop.
+          set +e
+          timeout 20 docker run --rm --name deas-lock-probe -e DEAS_PASSWORD \
+            -v deas-smoke-data:/workspace deas-desktop:ci
+          lock_rc=$?
+          set -e
+          docker rm -f deas-lock-probe 2>/dev/null || true
+          test "$lock_rc" = 1
           docker exec deas-smoke supervisorctl -c /opt/deas-runpod/supervisord.conf status
           docker stop --time 45 deas-smoke
       - name: Diagnostics
