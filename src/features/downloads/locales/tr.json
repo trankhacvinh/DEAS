@@ -313,5 +313,20 @@
   "library.stopBatch": "Durdur",
   "library.favoriteAction": "Favorilere ekle",
   "library.unfavoriteAction": "Favorilerden kaldır",
-  "library.noFavorites": "Henüz favori yok. Kitaplıkta yıldız ekleyin veya Studio kartına sağ tıklayın."
+  "library.noFavorites": "Henüz favori yok. Kitaplıkta yıldız ekleyin veya Studio kartına sağ tıklayın.",
+  "downloads.cloudH3.title": "RunPod · MiniMax H3 asgari model profilleri (deneysel)",
+  "downloads.cloudH3.intro": "Yalnızca seçilen kontrol noktası ve ortak bileşenler. GPU çıkarımı henüz doğrulanmadı.",
+  "downloads.cloudH3.profile": "Profil",
+  "downloads.cloudH3.balanced": "Dengeli Q4_K_M · 28,16 GB",
+  "downloads.cloudH3.quality": "Kalite adayı Q8_0 · 34,03 GB",
+  "downloads.cloudH3.licenseNotice": "Kullanmadan önce yayıncının model kartındaki MiniMax H3 Community License Agreement metnini okuyun. Ayrı izin olmadıkça AB, Birleşik Krallık, Güney Kore ve ABD kapsam dışıdır. Kullanım yetkinizi ve gerçek dağıtım konumunu doğrulayın.",
+  "downloads.cloudH3.licenseSource": "Lisans kaynağı: https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+  "downloads.cloudH3.accept": "Güncel lisansı inceledim; kullanımımın ve dağıtımımın yetkili olduğunu onaylıyorum.",
+  "downloads.cloudH3.auth": "Gerekirse yapılandırılmış Hugging Face kimlik bilgilerimi kullan",
+  "downloads.cloudH3.review": "Dosyaları ve disk alanını incele",
+  "downloads.cloudH3.checking": "Kaynak işaretçileri ve yerel SHA-256 değerleri kontrol ediliyor. Büyük dosyaların doğrulanması zaman alabilir.",
+  "downloads.cloudH3.missing": "Eksik: {missing} · Kullanılabilir: {available} (ikili birimler)",
+  "downloads.cloudH3.verified": "Doğrulanmış {count} mevcut dosya yeniden kullanılacak.",
+  "downloads.cloudH3.queue": "Onayla ve eksik dosyaları kuyruğa al",
+  "downloads.cloudH3.present": "Tüm profil dosyaları mevcut ve doğrulandı."
 }

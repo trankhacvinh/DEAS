@@ -313,5 +313,20 @@
   "library.promptExamplesEmpty": "Получите метаданные модели, чтобы увидеть примеры — если версия модели их предоставляет.",
   "library.promptExample": "Пример {n}",
   "library.copyExamplePrompt": "Копировать промпт",
-  "library.copyExampleNegative": "Копировать негативный промпт"
+  "library.copyExampleNegative": "Копировать негативный промпт",
+  "downloads.cloudH3.title": "RunPod · Минимальные профили MiniMax H3 (экспериментально)",
+  "downloads.cloudH3.intro": "Только выбранный чекпойнт и общие компоненты. Инференс на GPU ещё не принят.",
+  "downloads.cloudH3.profile": "Профиль",
+  "downloads.cloudH3.balanced": "Баланс Q4_K_M · 28,16 ГБ",
+  "downloads.cloudH3.quality": "Кандидат качества Q8_0 · 34,03 ГБ",
+  "downloads.cloudH3.licenseNotice": "Перед использованием прочитайте MiniMax H3 Community License Agreement на странице модели. ЕС, Великобритания, Южная Корея и США исключены без отдельного разрешения. Проверьте своё право использования и место развёртывания.",
+  "downloads.cloudH3.licenseSource": "Источник лицензии: https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+  "downloads.cloudH3.accept": "Я проверил текущую лицензию и подтверждаю, что использование и развёртывание разрешены.",
+  "downloads.cloudH3.auth": "При необходимости использовать настроенные данные Hugging Face",
+  "downloads.cloudH3.review": "Проверить файлы и место на диске",
+  "downloads.cloudH3.checking": "Проверка указателей источника и локальных SHA-256. Проверка больших файлов может занять время.",
+  "downloads.cloudH3.missing": "Не хватает: {missing} · Доступно: {available} (двоичные единицы)",
+  "downloads.cloudH3.verified": "Проверенные существующие файлы ({count}) будут использованы повторно.",
+  "downloads.cloudH3.queue": "Подтвердить и добавить недостающие файлы в очередь",
+  "downloads.cloudH3.present": "Все файлы профиля присутствуют и проверены."
 }

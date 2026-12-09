@@ -313,5 +313,20 @@
   "library.stopBatch": "Arrêter",
   "library.favoriteAction": "Ajouter aux favoris",
   "library.unfavoriteAction": "Retirer des favoris",
-  "library.noFavorites": "Aucun favori ici. Ajoutez une étoile dans la bibliothèque ou faites un clic droit sur une carte Studio."
+  "library.noFavorites": "Aucun favori ici. Ajoutez une étoile dans la bibliothèque ou faites un clic droit sur une carte Studio.",
+  "downloads.cloudH3.title": "RunPod · Profils MiniMax H3 minimaux (expérimental)",
+  "downloads.cloudH3.intro": "Uniquement le checkpoint choisi et les composants partagés. L’inférence GPU n’est pas encore validée.",
+  "downloads.cloudH3.profile": "Profil",
+  "downloads.cloudH3.balanced": "Équilibré Q4_K_M · 28,16 Go",
+  "downloads.cloudH3.quality": "Candidat qualité Q8_0 · 34,03 Go",
+  "downloads.cloudH3.licenseNotice": "Lisez la MiniMax H3 Community License Agreement sur la fiche du modèle avant utilisation. L’UE, le Royaume-Uni, la Corée du Sud et les États-Unis sont exclus sauf autorisation distincte. Vérifiez votre admissibilité et le lieu réel du déploiement.",
+  "downloads.cloudH3.licenseSource": "Source de la licence : https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+  "downloads.cloudH3.accept": "J’ai vérifié la licence actuelle et confirme que mon utilisation et mon déploiement sont autorisés.",
+  "downloads.cloudH3.auth": "Utiliser mes identifiants Hugging Face configurés si nécessaire",
+  "downloads.cloudH3.review": "Vérifier les fichiers et l’espace disque",
+  "downloads.cloudH3.checking": "Vérification des pointeurs source et des SHA-256 locaux. Les gros fichiers existants peuvent prendre du temps.",
+  "downloads.cloudH3.missing": "Manquant : {missing} · Disponible : {available} (unités binaires)",
+  "downloads.cloudH3.verified": "{count} fichiers existants vérifiés seront réutilisés.",
+  "downloads.cloudH3.queue": "Confirmer et mettre les fichiers manquants en file",
+  "downloads.cloudH3.present": "Tous les fichiers du profil sont présents et vérifiés."
 }

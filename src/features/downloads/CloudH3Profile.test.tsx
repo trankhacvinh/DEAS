@@ -2,6 +2,7 @@ import {afterEach,expect,test,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {invoke} from '@tauri-apps/api/core';
 import {CloudH3Profile} from './CloudH3Profile';
+import {I18nProvider} from '../../i18n/I18nProvider';
 vi.mock('@tauri-apps/api/core',()=>({invoke:vi.fn(),isTauri:()=>true}));
 afterEach(()=>{cleanup();vi.resetAllMocks();});
 const plan={id:'profile-plan',target:'/models/vae',resources:[],totalKnownBytes:10,unknownSizeCount:0,warnings:[],canExecute:true};
@@ -9,7 +10,7 @@ const review={plans:[plan],verifiedFiles:['existing.gguf'],missingBytes:10,avail
 test('license and separate queue confirmation are required',async()=>{
  const onStatus=vi.fn();
  vi.mocked(invoke).mockImplementation(async command=>command==='native_download_cloud_h3_plan'?review:{state:'running'});
- render(<CloudH3Profile disabled={false} onStatus={onStatus}/>);
+ render(<I18nProvider><CloudH3Profile disabled={false} onStatus={onStatus}/></I18nProvider>);
  fireEvent.click(screen.getByText(/RunPod · MiniMax H3/));
  const button=screen.getByRole('button',{name:'Review files and disk space'});
  expect(button).toHaveProperty('disabled',true);
@@ -24,7 +25,7 @@ test('license and separate queue confirmation are required',async()=>{
 });
 test('failed pointer verification cannot enqueue weights',async()=>{
  vi.mocked(invoke).mockRejectedValue(new Error('H3 immutable source pointer does not match'));
- render(<CloudH3Profile disabled={false} onStatus={vi.fn()}/>);
+ render(<I18nProvider><CloudH3Profile disabled={false} onStatus={vi.fn()}/></I18nProvider>);
  fireEvent.click(screen.getByText(/RunPod · MiniMax H3/));
  fireEvent.click(screen.getByLabelText(/I have reviewed the current license/));
  fireEvent.click(screen.getByRole('button',{name:'Review files and disk space'}));
