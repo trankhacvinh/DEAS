@@ -1,6 +1,6 @@
 # RunPod deployment candidate — not yet ready for paid deployment
 
-Do not create a paid Pod using the current branch until the desktop and seed CI gates succeed. No public image tag or RunPod template has yet been accepted. The [candidate configuration](../deploy/runpod/templates/candidate.json) is a descriptive checklist, not a RunPod API payload.
+Do not create a paid Pod using the current branch until the desktop and seed CI gates succeed. A CPU-verified seed candidate has been published, but no GPU-accepted release or RunPod template exists yet. The [candidate configuration](../deploy/runpod/templates/candidate.json) is a descriptive checklist, not a RunPod API payload.
 
 ## Create a custom Pod template after CI
 In the [RunPod console](https://www.runpod.io/console), create a custom Pod template. Select the accepted immutable GHCR image digest. For acceptance testing use the successful seed candidate digest (not an assumed tag). The eventual releases use `ghcr.io/trankhacvinh/deas-runpod:latest` and `:stable` only after acceptance. If the package is private, use the platform's authorized registry credential facility; do not put GitHub tokens in code.
@@ -32,3 +32,5 @@ Official references: [RunPod Pods](https://docs.runpod.io/pods), [Network volume
 
 ## Browser file transfer (candidate)
 Open the same HTTPS connection URL with path /files/. Basic authentication is shared with the desktop. Upload media to the default ComfyUI input directory (2 GiB per file, no overwrite, 1 GiB free-space reserve). Download completed media from the default output directory, including nested folders. The service does not access models, arbitrary paths, credentials, or relocated input/output folders, and does not expose an additional port. It does not validate media contents; files remain data, not executable uploads. Listing is bounded to 1000 media files, 5000 visited entries and eight subdirectory levels. Wait until generation has finished before downloading; no snapshot of a file still being written is promised. Interrupting the Pod can leave a hidden incomplete upload; do not delete unrelated files. There is no browser deletion or upload resume in this first version.
+
+For the first authorized live GPU session, use the [acceptance checklist](RUNPOD-ACCEPTANCE.md). Future packaging runs originate from merged `main` to avoid duplicate branch/merge builds. The image digest in a successful workflow summary identifies a candidate, never a stable release.

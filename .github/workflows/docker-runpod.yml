@@ -2,7 +2,7 @@ name: RunPod desktop preview
 
 on:
   push:
-    branches: [runpod-cloud]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   desktop:
-    if: github.ref == 'refs/heads/runpod-cloud'
+    if: github.ref == 'refs/heads/main' && github.repository == 'trankhacvinh/DEAS'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -30,7 +30,8 @@ jobs:
           python3 -m py_compile deploy/runpod/tests/smoke.py deploy/runpod/file_portal.py
           node --check deploy/runpod/file_portal.js
           python3 -m unittest discover -s deploy/runpod/tests -p 'test_*.py'
-          bash scripts/anonymization_gate.sh range origin/main..HEAD
+          # Scan the fork's additions relative to the original upstream baseline.
+          bash scripts/anonymization_gate.sh range 3e9c9e49565fa7780db0b4e1d40dda737f022420..HEAD
       - name: Build native desktop image
         run: docker build --platform linux/amd64 -f deploy/runpod/Dockerfile -t deas-desktop:ci .
       - name: Report image size
@@ -130,11 +131,46 @@ jobs:
               exit 1
             fi
           '
+      - name: Prove seed refuses approval without a GPU
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reclaim this ephemeral runner's build cache before unpacking the seed.
+          docker builder prune -af
+          docker volume create deas-seed-cpu-check
+          trap 'docker rm -f deas-seed-cpu 2>/dev/null || true; docker volume rm deas-seed-cpu-check 2>/dev/null || true' EXIT
+          DEAS_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$DEAS_PASSWORD"
+          export DEAS_PASSWORD
+          set +e
+          timeout 900 docker run --name deas-seed-cpu --network none \
+            -e DEAS_PASSWORD -e NVIDIA_VISIBLE_DEVICES=void \
+            -v deas-seed-cpu-check:/workspace deas-seed:ci > seed-cpu.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 1
+          # Distinguish a real hardware refusal from extraction or disk failures.
+          grep -E 'DEAS cloud seed: (NVIDIA_DRIVER:|NVIDIA_GPU:|Cloud seed requires exactly one visible NVIDIA GPU)' seed-cpu.log
+          docker run --rm --network none --entrypoint /bin/bash \
+            -v deas-seed-cpu-check:/workspace:ro deas-seed:ci -c '
+              set -euo pipefail
+              root=/workspace/deas/environment
+              test -f "$root/deas-cloud-seed.json"
+              test ! -e "$root/deas-plan.json"
+              test ! -e "$root/deas-install.json"
+              echo "Seed uncompressed apparent bytes:"
+              cat /opt/deas-runpod/environment.bytes
+              du --apparent-size -s -B1 "$root"
+              echo "PASS: no-GPU start rejected without an approved manifest"
+            '
       - name: Publish unverified GPU candidate
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/deas-runpod"
           docker tag deas-seed:ci "$image:seed-sha-$GITHUB_SHA"
           docker push "$image:seed-sha-$GITHUB_SHA"
+          digest_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:seed-sha-$GITHUB_SHA")"
+          [[ "$digest_ref" == "$image@sha256:"* ]]
+          printf '## Unverified GPU candidate\n\n- Commit: `%s`\n- Immutable image: `%s`\n- CPU desktop, file portal, seed archive and no-GPU refusal passed. Real GPU acceptance pending.\n' "$GITHUB_SHA" "$digest_ref" >> "$GITHUB_STEP_SUMMARY"
       - name: Disk diagnostics
         if: always()
         run: df -h
