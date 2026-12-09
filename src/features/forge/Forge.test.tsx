@@ -783,6 +783,7 @@ it.each(['I2VA', 'FL2VA', 'L2VA'])('H3 %s frame Cast uses explicit identities fo
   await screen.findByRole('option',{name:'qwen'});
   const keys = () => [...document.querySelectorAll('[data-forge-read]')].map(b => b.getAttribute('data-forge-read'));
   expect(keys()).toEqual(['2','3','4']);
+  await waitFor(() => expect(document.querySelector('[data-forge-read="2"]')).toHaveProperty('disabled', false));
   fireEvent.click(document.querySelector('[data-forge-read="2"]')!);
   await waitFor(() => expect((screen.getByLabelText('Card of Character 2') as HTMLTextAreaElement).value).toBe('adult in a red coat'));
   expect(forgeCalls().find(c => c.route === 'cast')!.body).toMatchObject({mode,character:2,references:refs,redo:false});
@@ -873,6 +874,7 @@ it('H3 cast cards: one per labelled Character / place, Read fills a card, filled
   fireEvent.click(screen.getByRole('button', { name: 'Prompt Forge' }));
   await waitFor(() => expect(screen.getByRole('option', { name: 'qwen' })).toBeTruthy());
   expect([...document.querySelectorAll('[data-forge-read]')].map(b => b.getAttribute('data-forge-read'))).toEqual(['1', '2', 'place']);
+  await waitFor(() => expect(document.querySelector('[data-forge-read="1"]')).toHaveProperty('disabled', false));
   fireEvent.click(document.querySelector('[data-forge-read="1"]')!);
   await waitFor(() => expect((screen.getByLabelText('Card of Character 1') as HTMLTextAreaElement).value).toBe('tall woman, red coat'));
   expect(forgeCalls().find(c => c.route === 'cast')!.body).toMatchObject({ model: 'ollama:qwen', mode: 'REF2VA', character: 1, references: refs, brief: 'a duel', redo: false });

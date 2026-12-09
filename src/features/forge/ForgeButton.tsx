@@ -1,5 +1,5 @@
 import { PromptTextarea } from '../studio/PromptTextarea';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { WildcardRules } from '../../lib/wildcard';
 import { useI18n } from '../../i18n/I18nProvider';
@@ -140,7 +140,9 @@ export function ForgeButton({ endpoint, root, dialect, value, image, onApply, on
   const [reading, setReading] = useState('');
   const readRequest = useRef<object | null>(null);
   const readFit = JSON.stringify([endpoint, root, forge.model, h3?.mode, h3?.easy, h3?.references]);
-  useEffect(() => {
+  // Invalidate stale reads before the newly rendered controls become interactive.
+  // A delayed passive cleanup could otherwise discard a read started on the new model.
+  useLayoutEffect(() => {
     setReading('');
     return () => { readRequest.current = null; };
   }, [readFit]);
