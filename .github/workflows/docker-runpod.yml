@@ -27,7 +27,8 @@ jobs:
       - name: Static checks
         run: |
           for script in deploy/runpod/*.sh; do bash -n "$script"; done
-          python3 -m py_compile deploy/runpod/tests/smoke.py
+          python3 -m py_compile deploy/runpod/tests/smoke.py deploy/runpod/file_portal.py
+          node --check deploy/runpod/file_portal.js
           python3 -m unittest discover -s deploy/runpod/tests -p 'test_*.py'
           bash scripts/anonymization_gate.sh range origin/main..HEAD
       - name: Build native desktop image
@@ -56,6 +57,8 @@ jobs:
             sleep 3
           done
           test "$(docker inspect --format '{{.State.Health.Status}}' deas-smoke)" = healthy
+          # Ephemeral CPU-only media fixture, not an approved AI environment.
+          docker exec -u 10001 deas-smoke sh -c 'mkdir -p /workspace/deas/environment/ComfyUI/input /workspace/deas/environment/ComfyUI/output/sub && printf test-output > /workspace/deas/environment/ComfyUI/output/sub/sample.mp4 && ln -s /etc/passwd /workspace/deas/environment/ComfyUI/output/secret.png'
           python3 deploy/runpod/tests/smoke.py
           # An identical volume must not be opened by a second desktop.
           set +e
