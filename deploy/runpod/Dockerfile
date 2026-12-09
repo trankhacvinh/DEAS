@@ -38,7 +38,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && test -f /usr/share/novnc/vnc.html \
     && command -v deas
 COPY deploy/runpod/entrypoint.sh deploy/runpod/wait-display.sh deploy/runpod/healthcheck.sh \
-     deploy/runpod/storage-check.sh deploy/runpod/supervisord.conf deploy/runpod/nginx.conf /opt/deas-runpod/
+     deploy/runpod/storage-check.sh deploy/runpod/supervisord.conf deploy/runpod/nginx.conf \
+     deploy/runpod/file_portal.py deploy/runpod/file_portal.html deploy/runpod/file_portal.js /opt/deas-runpod/
 RUN chmod 755 /opt/deas-runpod/*.sh
 ENV DISPLAY=:99 XAUTHORITY=/run/deas/Xauthority \
     HOME=/workspace/deas/profile/home \
