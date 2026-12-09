@@ -6,7 +6,7 @@ import {formatBytes,startDownloadsQueue,type DownloadPlan,type DownloadStatus} f
 type Review={plans:DownloadPlan[];verifiedFiles:string[];missingBytes:number;availableBytes:number};
 
 /** Cloud-only convenience UI. The native engine owns identity, space and queue admission. */
-export function CloudH3{t('downloads.cloudH3.profile')}({disabled,onStatus}:{disabled:boolean;onStatus:(status:DownloadStatus)=>void}){
+export function CloudH3Profile({disabled,onStatus}:{disabled:boolean;onStatus:(status:DownloadStatus)=>void}){
  const {t}=useI18n();
  const [profile,setProfile]=useState('h3-balanced'),[accepted,setAccepted]=useState(false),[auth,setAuth]=useState(false);
  const [review,setReview]=useState<Review|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -27,7 +27,7 @@ export function CloudH3{t('downloads.cloudH3.profile')}({disabled,onStatus}:{dis
  return <details className="download-picker">
   <summary>{t('downloads.cloudH3.title')}</summary>
   <p>{t('downloads.cloudH3.intro')}</p>
-  <label>Profile <select value={profile} disabled={disabled||busy} onChange={e=>{setProfile(e.target.value);clear();}}>
+  <label>{t('downloads.cloudH3.profile')} <select value={profile} disabled={disabled||busy} onChange={e=>{setProfile(e.target.value);clear();}}>
    <option value="h3-balanced">{t('downloads.cloudH3.balanced')}</option>
    <option value="h3-quality">{t('downloads.cloudH3.quality')}</option>
   </select></label>
