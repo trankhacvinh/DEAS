@@ -70,6 +70,8 @@ jobs:
         if: always()
         run: |
           docker logs --tail 150 deas-smoke 2>/dev/null || true
+          docker inspect --format '{{json .State.Health}}' deas-smoke 2>/dev/null || true
+          docker exec deas-smoke sh -c 'for log in /run/deas/logs/*.log; do echo "=== $log ==="; tail -n 100 "$log"; done' || true
           docker rm -f deas-smoke 2>/dev/null || true
           docker volume rm deas-smoke-data 2>/dev/null || true
       - name: Login to GHCR

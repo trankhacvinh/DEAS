@@ -47,7 +47,7 @@ owned_dir /workspace/deas/profile
 for p in home config data cache; do owned_dir "/workspace/deas/profile/$p"; done
 # Runtime-only directory is not under the user's data mount.
 install -d -m 0700 -o 10001 -g 10001 /run/deas
-for p in xdg tmp client_body proxy fastcgi uwsgi scgi; do owned_dir "/run/deas/$p"; done
+for p in xdg tmp client_body proxy fastcgi uwsgi scgi logs; do owned_dir "/run/deas/$p"; done
 printf '%s\n' "$DEAS_PASSWORD" | htpasswd -i -B -C 10 -c /run/deas/htpasswd deas >/dev/null
 chown 10001:10001 /run/deas/htpasswd
 chmod 0600 /run/deas/htpasswd

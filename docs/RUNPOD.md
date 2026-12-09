@@ -48,3 +48,5 @@ network reinstallation but duplicates runtime bytes across image and volume; mod
 are never duplicated or bundled. Exact Python patch and transitive package versions,
 archive size, no-network finalization and real GPU acceptance remain open.
 No seed image has been built or published yet.
+
+The first desktop CI build produced an image of 1,197,188,472 bytes and passed missing-password rejection. The native smoke failed before app launch: Supervisor could not open `/dev/stdout` after dropping privileges. Child output now goes to bounded, private runtime log files in `/run/deas/logs`; CI collects those files and healthcheck details. This fix still needs a successful rerun.
