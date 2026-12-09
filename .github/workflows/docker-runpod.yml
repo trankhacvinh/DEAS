@@ -1,0 +1,137 @@
+name: RunPod desktop preview
+
+on:
+  push:
+    branches: [runpod-cloud]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: runpod-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    if: github.ref == 'refs/heads/runpod-cloud'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Static checks
+        run: |
+          for script in deploy/runpod/*.sh; do bash -n "$script"; done
+          python3 -m py_compile deploy/runpod/tests/smoke.py
+          python3 -m unittest discover -s deploy/runpod/tests -p 'test_*.py'
+          bash scripts/anonymization_gate.sh range origin/main..HEAD
+      - name: Build native desktop image
+        run: docker build --platform linux/amd64 -f deploy/runpod/Dockerfile -t deas-desktop:ci .
+      - name: Report image size
+        run: docker image inspect deas-desktop:ci --format '{{.Size}}'
+      - name: Verify missing password fails closed
+        run: |
+          if docker run --rm deas-desktop:ci; then
+            echo 'Unexpected successful startup without password' >&2
+            exit 1
+          fi
+      - name: Native desktop and authentication smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEAS_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$DEAS_PASSWORD"
+          export DEAS_PASSWORD
+          docker run -d --name deas-smoke -p 127.0.0.1:8080:8080 --shm-size=512m \
+            -e DEAS_PASSWORD -v deas-smoke-data:/workspace deas-desktop:ci
+          for attempt in $(seq 1 60); do
+            health="$(docker inspect --format '{{.State.Health.Status}}' deas-smoke)"
+            if [[ "$health" == healthy ]]; then break; fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' deas-smoke)" != true ]]; then exit 1; fi
+            sleep 3
+          done
+          test "$(docker inspect --format '{{.State.Health.Status}}' deas-smoke)" = healthy
+          python3 deploy/runpod/tests/smoke.py
+          # An identical volume must not be opened by a second desktop.
+          set +e
+          timeout 20 docker run --rm --name deas-lock-probe -e DEAS_PASSWORD \
+            -v deas-smoke-data:/workspace deas-desktop:ci
+          lock_rc=$?
+          set -e
+          docker rm -f deas-lock-probe 2>/dev/null || true
+          test "$lock_rc" = 1
+          docker exec deas-smoke supervisorctl -c /opt/deas-runpod/supervisord.conf status
+          docker stop --time 45 deas-smoke
+      - name: Diagnostics
+        if: always()
+        run: |
+          docker logs --tail 150 deas-smoke 2>/dev/null || true
+          docker inspect --format '{{json .State.Health}}' deas-smoke 2>/dev/null || true
+          docker exec deas-smoke sh -c 'for log in /run/deas/logs/*.log; do echo "=== $log ==="; tail -n 100 "$log"; done' || true
+          docker rm -f deas-smoke 2>/dev/null || true
+          docker volume rm deas-smoke-data 2>/dev/null || true
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish experimental desktop image
+        id: publish
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/deas-runpod"
+          docker tag deas-desktop:ci "$image:desktop-dev"
+          docker tag deas-desktop:ci "$image:desktop-sha-$GITHUB_SHA"
+          docker push "$image:desktop-sha-$GITHUB_SHA"
+          docker push "$image:desktop-dev"
+          digest_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:desktop-sha-$GITHUB_SHA")"
+          [[ "$digest_ref" == "$image@sha256:"* ]]
+          echo "image=$digest_ref" >> "$GITHUB_OUTPUT"
+
+  seed:
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Measure runner disk before build
+        run: df -h
+      - name: Build dependency-only candidate
+        env:
+          DESKTOP_IMAGE: ${{ needs.desktop.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 -f deploy/runpod/Dockerfile.seed \
+            --build-arg "DESKTOP_IMAGE=$DESKTOP_IMAGE" -t deas-seed:ci .
+          docker image inspect deas-seed:ci --format '{{.Size}}'
+      - name: Check archive exists without an approved manifest
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/bash deas-seed:ci -c '
+            set -euo pipefail
+            tar -tzf /opt/deas-runpod/environment.tar.gz > /tmp/seed-files
+            grep -Fx environment/deas-cloud-seed.json /tmp/seed-files
+            if grep -Ex "environment/deas-(install|plan)\.json" /tmp/seed-files; then
+              echo "Unexpected approved install or plan" >&2
+              exit 1
+            fi
+          '
+      - name: Publish unverified GPU candidate
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/deas-runpod"
+          docker tag deas-seed:ci "$image:seed-sha-$GITHUB_SHA"
+          docker push "$image:seed-sha-$GITHUB_SHA"
+      - name: Disk diagnostics
+        if: always()
+        run: df -h

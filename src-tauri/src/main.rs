@@ -8,6 +8,16 @@ fn main() {
     #[cfg(target_os = "linux")]
     linux_startup::normalize_umask();
     #[cfg(target_os = "linux")]
+    if let Some(result) = deas::install::cloud_seed_cli() {
+        match result {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("DEAS cloud seed: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
     linux_startup::configure();
     #[cfg(target_os = "linux")]
     linux_startup::provide_gstreamer_plugins();
@@ -77,6 +87,7 @@ fn main() {
                     }
                 })
                 .initialization_script_for_all_frames(bridge)
+                .initialization_script(deas::install::cloud_restore_script())
                 .build()?;
             Ok(())
         })
@@ -124,6 +135,7 @@ fn main() {
             deas::native_download_import_catalog,
             deas::native_download_browse,
             deas::native_download_plan,
+            deas::downloads::cloud_h3::native_download_cloud_h3_plan,
             deas::native_download_start,
             deas::native_download_start_queue,
             deas::native_download_resume,

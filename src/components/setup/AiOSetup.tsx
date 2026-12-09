@@ -254,7 +254,12 @@ const [updateNotice,setUpdateNotice]=useState('');
  },[native,status]); // eslint-disable-line react-hooks/exhaustive-deps
  useEffect(()=>{
   // The splash hands off once this restore settles (or right away when nothing is remembered).
-  const root=readPref(installedKey,'',isString);if(!native)return;if(!root){startupReady();return;}let alive=true;operationLock.current=true;setBusy(true);startupPhase('restore');
+  const savedRoot=readPref(installedKey,'',isString);
+  // The native main-window bootstrap supplies only the fixed cloud root, never approval.
+  // Ordinary desktop launches have no such hint and keep their existing first-run flow.
+  const cloudRoot=(window as Window & {__DEAS_CLOUD_RESTORE_ROOT?:unknown}).__DEAS_CLOUD_RESTORE_ROOT;
+  const root=savedRoot||(cloudRoot==='/workspace/deas/environment'?cloudRoot:'');
+  if(!native)return;if(!root){startupReady();return;}let alive=true;operationLock.current=true;setBusy(true);startupPhase('restore');
   restoreRequest.current??=(async()=>{
    const [found]=await filesPresent([`${root}/deas-install.json`]);if(!found){forgetPref(installedKey);return null;}
    return openSaved(root);
@@ -264,7 +269,7 @@ const [updateNotice,setUpdateNotice]=useState('');
    if('repair' in result){setSavedRepair(result.repair);return;}
    touched.current.add('storage');touched.current.add('acceleration');
    setState(s=>{const next=transitionSetup(s,{type:'automatic'});return {...next,opened:s.opened,values:{...next.values,storage:result.plan.request.storagePath,acceleration:result.plan.request.backend},features:result.plan.request.features,options:result.plan.request.options,comfyRef:result.plan.request.comfyRef};});
-   setInstalledRoot(result.plan.request.storagePath);setStatus(result.status);setFolders(result.folders);setView(v=>v==='backend'?'studio':v);
+   setInstalledRoot(result.plan.request.storagePath);writePref(installedKey,result.plan.request.storagePath);setStatus(result.status);setFolders(result.folders);setView(v=>v==='backend'?'studio':v);
    if(!notifiedPlans.current.has(result.plan.id)){notifiedPlans.current.add(result.plan.id);onInstalled?.(result.plan.request.features);}
   },e=>{if(alive)setTechnicalError(String(e));}).finally(()=>{operationLock.current=false;if(alive)setBusy(false);startupReady();});
   return()=>{alive=false;};

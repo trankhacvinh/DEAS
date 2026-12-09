@@ -1,0 +1,25 @@
+# syntax=docker/dockerfile:1
+# Experimental, separate from the CPU desktop image.
+# Pass a desktop image digest from the SAME commit as this source.
+ARG DESKTOP_IMAGE
+FROM ${DESKTOP_IMAGE} AS prepare
+ARG COMFY_REVISION=4bfb6f835adb046b3759a8cf7d1049f1bd07eb66
+ARG DASIWA_REVISION=4ed60b75a1097bca4c15b65f9c5a190066be77cc
+USER root
+RUN install -d -m 0700 -o 10001 -g 10001 /workspace/deas \
+    && gosu deas /usr/bin/deas --cloud-prepare-seed "$COMFY_REVISION" "$DASIWA_REVISION" \
+    && test ! -e /workspace/deas/environment/deas-install.json \
+    && test ! -e /workspace/deas/environment/deas-plan.json \
+    && test -f /workspace/deas/environment/deas-cloud-seed.json \
+    && gosu deas /workspace/deas/environment/runtime/uv cache clean --cache-dir /workspace/deas/environment/cache/uv \
+    && mkdir -p /seed \
+    && du --apparent-size -s -B1 /workspace/deas/environment | cut -f1 > /seed/environment.bytes \
+    && tar -C /workspace/deas -czf /seed/environment.tar.gz environment \
+    && cd /seed && sha256sum environment.tar.gz > environment.sha256 \
+    && chmod 0444 /seed/environment.* \
+    && du -h /seed/environment.tar.gz
+
+FROM ${DESKTOP_IMAGE}
+USER root
+COPY --from=prepare /seed/environment.tar.gz /seed/environment.bytes /seed/environment.sha256 /opt/deas-runpod/
+ENV DEAS_USE_PREBUILT_SEED=1

@@ -464,7 +464,52 @@ impl Engine {
         }
         Ok(())
     }
+    /// Cloud rebind is opt-in, limited to the dedicated managed environment, and reuses
+    /// the ordinary GPU selection transaction. The desktop default is unchanged.
+    fn cloud_rebind_before_start(&self) -> Result<(), String> {
+        if !cfg!(target_os = "linux")
+            || std::env::var("DEAS_RUNPOD_CLOUD").as_deref() != Ok("1")
+            || self.backend.active()
+        {
+            return Ok(());
+        }
+        let Some(plan) = self.approved_plan() else {
+            return Ok(());
+        };
+        if !matches!(plan.request.backend, Backend::Nvidia)
+            || Path::new(&plan.request.storage_path) != Path::new("/workspace/deas/environment")
+        {
+            return Ok(());
+        }
+        let recorded = plan
+            .hardware
+            .as_ref()
+            .ok_or("Cloud environment has no recorded NVIDIA hardware")?;
+        let installed = plan
+            .torch
+            .as_ref()
+            .ok_or("Cloud environment has no installed PyTorch profile")?;
+        let visible = torch_profile::probe_all()?;
+        if let Some(candidate) =
+            torch_profile::cloud_rebind_candidate(recorded, installed, &visible)?
+        {
+            self.backend_set_gpu(&candidate.uuid)?;
+            crate::logs::push(
+                crate::logs::Source::Deas,
+                "INFO cloud.gpu: compatible replacement GPU selected without reinstall",
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn backend_start(&self) -> Result<crate::backend::Status, String> {
+        self.cloud_rebind_before_start().map_err(|error| {
+            crate::logs::push(
+                crate::logs::Source::Deas,
+                &format!("ERROR cloud.gpu: {error}"),
+            );
+            error
+        })?;
         let g = lock(&self.inner);
         if g.status.state == "running" {
             return Err("Provisioning is still running".into());
@@ -2660,6 +2705,18 @@ async fn update(
     );
     Ok(())
 }
+// A prepared runtime is not an approved installation. The actual hardware and
+// core/node probes must succeed before the standard install manifest is written.
+#[derive(Debug, Serialize, Deserialize)]
+struct PreparedRuntime {
+    revision: String,
+    gguf_revision: Option<String>,
+    hyperflow_revision: Option<String>,
+    dials_revision: Option<String>,
+    preview_revision: Option<String>,
+    node_revision: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn packages(
     plan: &Plan,
@@ -2669,11 +2726,32 @@ async fn packages(
     comfy: &Path,
     revision: String,
     fresh_venv: bool,
-    // false: install against the existing checkouts without upgrading other packages.
     upgrade: bool,
     inner: &Arc<Mutex<Inner>>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let prepared = prepare_packages(
+        plan, git, root, uv, comfy, revision, fresh_venv, upgrade, "main", inner, cancel,
+    )
+    .await?;
+    verify_prepared(plan, root, comfy, prepared, inner, cancel).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_packages(
+    plan: &Plan,
+    git: &Path,
+    root: &Path,
+    uv: &Path,
+    comfy: &Path,
+    revision: String,
+    fresh_venv: bool,
+    // false: install against the existing checkouts without upgrading other packages.
+    upgrade: bool,
+    node_ref: &str,
+    inner: &Arc<Mutex<Inner>>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<PreparedRuntime, String> {
     step(inner, "venv");
     let venv = root.join("venv");
     let python = root.join(VENV_PYTHON);
@@ -2941,7 +3019,7 @@ async fn packages(
         }
         let node = nodes.join("ComfyUI-DaSiWa-Nodes");
         node_revision = Some(if upgrade {
-            checkout(git, NODEPACK, "main", &node, root, inner, cancel).await?
+            checkout(git, NODEPACK, node_ref, &node, root, inner, cancel).await?
         } else {
             head(git, &node, root, inner, cancel).await?
         });
@@ -3011,6 +3089,35 @@ async fn packages(
             }
         }
     }
+    Ok(PreparedRuntime {
+        revision,
+        gguf_revision,
+        hyperflow_revision,
+        dials_revision,
+        preview_revision,
+        node_revision,
+    })
+}
+
+async fn verify_prepared(
+    plan: &Plan,
+    root: &Path,
+    comfy: &Path,
+    prepared: PreparedRuntime,
+    inner: &Arc<Mutex<Inner>>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let PreparedRuntime {
+        revision,
+        gguf_revision,
+        hyperflow_revision,
+        dials_revision,
+        preview_revision,
+        node_revision,
+    } = prepared;
+    let python = root.join(VENV_PYTHON);
+    let py = python.to_str().ok_or("Python path must be UTF-8")?;
+    let selected = plan.torch.as_ref().ok_or("Missing planned Torch profile")?;
     step(inner, "verify");
     let profile_json = serde_json::to_string(selected).map_err(|e| e.to_string())?;
     let hardware_json = serde_json::to_string(&plan.hardware).map_err(|e| e.to_string())?;
@@ -3090,6 +3197,34 @@ async fn packages(
         &serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
     )?;
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[path = "install_cloud.rs"]
+mod cloud;
+#[cfg(target_os = "linux")]
+pub use cloud::cloud_seed_cli;
+
+/// Only a local main-window hint. The normal native open path still checks the
+/// complete environment and consumes its approval token before it may run.
+pub fn cloud_restore_script() -> &'static str {
+    if cfg!(target_os = "linux")
+        && std::env::var("DEAS_RUNPOD_CLOUD").as_deref() == Ok("1")
+        && crate::backend::read_owned(
+            Path::new("/workspace/deas/environment/deas-install.json"),
+            1024 * 1024,
+        )
+        .is_ok()
+        && crate::backend::read_owned(
+            Path::new("/workspace/deas/environment/deas-plan.json"),
+            1024 * 1024,
+        )
+        .is_ok()
+    {
+        "Object.defineProperty(window,'__DEAS_CLOUD_RESTORE_ROOT',{value:'/workspace/deas/environment',writable:false,configurable:false});"
+    } else {
+        ""
+    }
 }
 
 #[cfg(test)]

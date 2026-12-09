@@ -1,0 +1,103 @@
+{
+  "schema": 1,
+  "status": "metadata-only; GPU and download acceptance pending",
+  "license": {
+    "name": "MiniMax H3 Community License Agreement",
+    "url": "https://huggingface.co/VideoRebirthAI/hyperflow-h3-flash/blob/main/LICENSE",
+    "requiresExplicitAcceptance": true,
+    "territoryNotice": "Publisher states EU, UK, South Korea and US are excluded unless separately authorized by MiniMax; review current terms and both user and deployment eligibility."
+  },
+  "models": [
+    {
+      "id": "fl2va-q4",
+      "repo": "VideoRebirthAI/hyperflow-h3-flash",
+      "revision": "9e9ed14b8be4b751d7517b8ca58dd199d509720c",
+      "path": "fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_M.gguf",
+      "directory": "diffusion_models",
+      "bytes": 9053456480,
+      "sha256": "ee251661dffdebfa4a8c2555d2967b642f0efe9f2e350830a6e5c691935e23c3"
+    },
+    {
+      "id": "fl2va-q8",
+      "repo": "VideoRebirthAI/hyperflow-h3-flash",
+      "revision": "9e9ed14b8be4b751d7517b8ca58dd199d509720c",
+      "path": "fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q8_0.gguf",
+      "directory": "diffusion_models",
+      "bytes": 14929689696,
+      "sha256": "9b7aebc17bd1be998bb82aa65409514c85e97e7b63559b75f206c44db17f7b2b"
+    },
+    {
+      "id": "encoder",
+      "repo": "Comfy-Org/MiniMax-H3",
+      "revision": "3f57e8291d2ef846f9a074b1b76d2767db434abe",
+      "path": "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "directory": "text_encoders",
+      "bytes": 15687142551,
+      "sha256": "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"
+    },
+    {
+      "id": "video-vae",
+      "repo": "Comfy-Org/MiniMax-H3",
+      "revision": "7a2065e37f5ff9d3c4e605f164d4cac388eff8e8",
+      "path": "vae/minimax_h3_video_vae_int8_convrot.safetensors",
+      "directory": "vae",
+      "bytes": 2811065184,
+      "sha256": "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e"
+    },
+    {
+      "id": "audio-vae",
+      "repo": "Comfy-Org/MiniMax-H3",
+      "revision": "3f57e8291d2ef846f9a074b1b76d2767db434abe",
+      "path": "vae/minimax_h3_audio_vae_fp32.safetensors",
+      "directory": "vae",
+      "bytes": 605254808,
+      "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "h3-balanced",
+      "label": "H3 Balanced (Q4_K_M)",
+      "files": [
+        "fl2va-q4",
+        "encoder",
+        "video-vae",
+        "audio-vae"
+      ],
+      "weightBytes": 28156919023,
+      "family": "minimax-h3-hyperflow",
+      "pipelines": [
+        "t2v",
+        "i2v"
+      ],
+      "generationDefaults": {
+        "steps": 6,
+        "cfg": 1,
+        "sampler": "euler"
+      },
+      "status": "unverified"
+    },
+    {
+      "id": "h3-quality",
+      "label": "H3 Quality candidate (Q8_0)",
+      "files": [
+        "fl2va-q8",
+        "encoder",
+        "video-vae",
+        "audio-vae"
+      ],
+      "weightBytes": 34033152239,
+      "family": "minimax-h3-hyperflow",
+      "pipelines": [
+        "t2v",
+        "i2v"
+      ],
+      "generationDefaults": {
+        "steps": 6,
+        "cfg": 1,
+        "sampler": "euler"
+      },
+      "status": "unverified"
+    }
+  ]
+}

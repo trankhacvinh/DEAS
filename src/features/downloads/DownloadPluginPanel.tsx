@@ -1,3 +1,4 @@
+import {CloudH3Profile} from './CloudH3Profile';
 import { MODEL_LIBRARY_UPDATED,modelPathKey,publishModelLibrary,patchModels,refreshModelPreviews,type ModelLibraryUpdate } from '../../lib/modelLibrary';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SetStateAction } from 'react';
@@ -365,6 +366,7 @@ export function DownloadPanel({installTarget,modelsDir,authRevision=0,onStatus,e
    <div className="download-head">
     <div className="studio-tabs" role="tablist" aria-label={t('downloads.view')}>{views.filter(v=>v==='queue'?queueJobs.length>0||!!status&&status.state!=='idle':true).map(v=><button key={v} role="tab" type="button" data-library-tab={v} aria-selected={view===v} disabled={v==='queue'?false:locked||(v==='installed'&&!modelsRoot)} onClick={()=>selectView(v)}>{t(`downloads.view.${v}`)}{v==='queue'&&queuePending>0&&<small aria-hidden="true"> {queuePending}</small>}</button>)}</div>
    </div>
+   {view==='catalog'&&io.native&&installTarget==='/workspace/deas/environment'&&(window as Window & {__DEAS_CLOUD_RESTORE_ROOT?:unknown}).__DEAS_CLOUD_RESTORE_ROOT===installTarget&&<CloudH3Profile disabled={locked||io.busy} onStatus={value=>{publishStatus(value);setView('queue');}}/>}
    {(view==='catalog'||!io.native)&&<p className="field-help">{t(io.native?'downloads.help':'downloads.browser')}</p>}
    {catalog&&<>
     {view==='installed'&&<InstalledModels root={modelsRoot} locked={locked} category={category} setCategory={setCategory} onCompanion={s=>{sourceEdit();setView('catalog');setSource('');setDiscovery(null);setRemoteId('');setSourceCategory('');setMediaFilter('all');setSearch(s.patterns[0]??'');setBase('');setEntryId('');setCategory(s.target);setFolder(s.target);}}/>}

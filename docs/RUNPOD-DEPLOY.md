@@ -1,0 +1,31 @@
+# RunPod deployment candidate — not yet ready for paid deployment
+
+Do not create a paid Pod using the current branch until the desktop and seed CI gates succeed. No public image tag or RunPod template has yet been accepted. The [candidate configuration](../deploy/runpod/templates/candidate.json) is a descriptive checklist, not a RunPod API payload.
+
+## Create a custom Pod template after CI
+In the [RunPod console](https://www.runpod.io/console), create a custom Pod template. Select the accepted immutable GHCR image digest. For acceptance testing use the successful seed candidate digest (not an assumed tag). The eventual releases use `ghcr.io/trankhacvinh/deas-runpod:latest` and `:stable` only after acceptance. If the package is private, use the platform's authorized registry credential facility; do not put GitHub tokens in code.
+
+| Field | Candidate |
+|---|---|
+| GPU | 1 × RTX 5090 (32 GB) |
+| Host RAM | 64 GB recommended, unmeasured |
+| Container disk | 40 GB provisional; adjust to measured image/pull footprint |
+| Volume mount | /workspace |
+| Expose HTTP | 8080 only |
+| TCP / SSH / Jupyter | None |
+| Docker command | Leave image entrypoint intact |
+| DEAS_PASSWORD | Required private secret, 16–72 bytes |
+| DEAS_STORAGE_MODE | persistent or temporary |
+
+### Persistent
+Create a 100 GB or larger Network Volume and attach it when deploying. Choose an available GPU in the volume's compatible data center. Set storage mode to persistent. Do not attach the same volume to two running Pods. After exporting any necessary backups, terminate the Pod when finished. The Network Volume remains separately billed and can be reattached. Do not delete it unless intentionally deleting its data.
+
+### Temporary
+Do not attach a Network Volume. Choose 100 GB or larger Pod volume disk and set storage mode to temporary. Export outputs, presets and any data you wish to retain before termination. Pod volume data is destroyed on termination. There is no separate retained Network Volume after termination.
+
+## First-use acceptance
+Use RunPod's HTTPS port 8080 connection and authenticate as deas. Do not publish direct VNC, ComfyUI or SSH ports. Verify desktop, seed finalization, actual CUDA and backend start. Open the Library H3 profile panel, review the model license and confirm authorized user and data-center location. Review missing model bytes and explicitly confirm the native download queue. Generate video and audio from a small supported test workflow, then export results. File transfer via the browser is still outstanding; do not treat this as a complete end-user deployment guide.
+
+Record image digest, storage sizes, driver, exact GPU, peak VRAM/RAM, generation timings, and output checks. In persistent mode, terminate and redeploy on a different compatible GPU with the same volume; verify no model re-download and retained data. In temporary mode, verify the loss warning and export path. Never promote stable without these tests.
+
+Official references: [RunPod Pods](https://docs.runpod.io/pods), [Network volumes](https://docs.runpod.io/storage/network-volumes).

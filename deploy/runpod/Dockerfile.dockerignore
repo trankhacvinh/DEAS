@@ -1,0 +1,13 @@
+.git
+node_modules
+dist
+.target
+src-tauri/target
+artifacts
+output
+**/__pycache__
+**/.env
+**/.env.*
+**/*.safetensors
+**/*.gguf
+**/*.ckpt
