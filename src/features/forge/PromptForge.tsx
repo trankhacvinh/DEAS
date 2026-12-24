@@ -139,14 +139,14 @@ export function PromptForge({ endpoint, root, inputDir, outputDir, canvasContext
       // action only — never on navigation or selection.
       const resolved = await Promise.all(shown.map(async p => {
         if (!p.pending) return p;
-        const copied = await invoke<string>('native_media_copy_in', { path: p.video ? p.framePath ?? p.nativePath : p.nativePath });
+        const copied = await invoke<string>('native_media_copy_in', p.video && p.framePath ? { path: p.framePath, from: p.nativePath } : { path: p.nativePath });
         const rel = inputDir ? relativeMediaPath(copied, inputDir) : '';
         if (!rel) throw new Error('The copied picture did not land in the input folder.');
         return { ...p, path: rel, pending: false };
       }));
       if (h3) {
         const references: H3Reference[] = resolved.map(p => mode === 'REF2VA' ? { kind: 'image', role: 'subject', path: p.path, easy_role: p.role } : { kind: 'image', role: 'keyframe', path: p.path });
-        const out = await forgeH3(endpoint, root, { model: forge.model, mode, brief, duration, shots, detail, creativity: forge.list?.creativity[creativity - 1] ?? '', references, easy: mode === 'REF2VA' && references.length > 0, see_pictures: mode === 'REF2VA' && see && shown.length > 0, ...(snapshot.canvas ? { output_canvas: { ...snapshot.canvas } } : {}) });
+        const out = await forgeH3(endpoint, root, { model: forge.model, mode, brief, duration, shots, detail, creativity: forge.list?.creativity[creativity - 1] ?? '', references, easy: mode === 'REF2VA' && references.length > 0, see_pictures: mode === 'REF2VA' && see && shown.length > 0 }); // no output_canvas: H3 prompts carry no aspect ratio or resolution; the canvas goes to Studio on Send
         if (canPublish()) { setResult(out.simple_prompt); setWarnings(out.warnings); setAssociation(snapshot); }
       } else {
         const out = await writePrompt(endpoint, root, { model: forge.model, write_for: target, idea: brief, detail, creativity, images: resolved.map(p => p.path) });
@@ -164,7 +164,7 @@ export function PromptForge({ endpoint, root, inputDir, outputDir, canvasContext
   return <section className="forge-tab" aria-label={t('studio.tab.forge')}>
     <div className="forge-controls">
       {picker}
-      <ModelSelect forge={forge}/>
+      <ModelSelect forge={forge} advice={false}/>
       {!root && <p className="field-help">{t('forge.noBackend')}</p>}
       {h3 && <div className="forge-row">
         <label className="forge-field"><span>{t('forge.mode')}</span><select data-forge-mode value={mode} onChange={e => setMode(e.target.value as typeof modes[number])}>{modes.map(m => <option key={m}>{m}</option>)}</select></label>

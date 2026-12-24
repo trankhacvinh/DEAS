@@ -3,7 +3,7 @@
 //! E13): reference bytes in, a ComfyUI-relative name out.
 //!
 //! Placement is stock, never restated: the bridge hands the bytes to the same
-//! functions the UI uses — `jobs::native_mask_upload` (masks to `deas-masks/` with a
+//! functions the UI uses — `jobs::input_mask_upload` (masks to `deas-masks/` with a
 //! fresh name, PNG-magic-checked stock-side) and `jobs::upload_input` (images/audio to
 //! `deas-inputs/`, videos to the input ROOT as `deas-input-<uuid>.<ext>` because core
 //! `LoadVideo` lists top-level input files only). Those seams hit the running owned
@@ -34,7 +34,8 @@
 //! keeps the existing file, different bytes walk the ` (N)` rename loop). Inside a
 //! subfolder the `name` param is HONORED (single final segment, scoped grammar below);
 //! at the root it stays validated-then-discarded (the uuid law). Masks keep the stock
-//! `mask_name` uuid law — subfolder is refused for them. The answer reports the
+//! `mask_name` law — uuid or content-hash placements — and subfolder is refused
+//! for them. The answer reports the
 //! BACKEND's final placement and whether the requested name landed verbatim (`actual`).
 
 use futures_util::future::BoxFuture;
@@ -313,7 +314,7 @@ impl UploadBridge for StockUploadBridge {
             if kind == UploadKind::Mask {
                 // Masks keep the stock uuid law (ruling E22); the door's grammar
                 // refuses a scope for masks, so `scope` is None on every call here.
-                let placed = crate::jobs::native_mask_upload(base_url, bytes.to_vec()).await?;
+                let placed = crate::jobs::input_mask_upload(base_url, bytes.to_vec()).await?;
                 return Ok(Placement {
                     name: placed,
                     actual: true,

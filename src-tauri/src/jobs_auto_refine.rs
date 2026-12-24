@@ -501,7 +501,7 @@ impl Jobs {
             crate::logs::push(crate::logs::Source::Deas, &format!("INFO: origin=auto-refine stage=pass series={series} pass={pass_index}/{passes} mask_source={mask_source} outcome=start elapsed_ms=0 source_width={} source_height={}", size.0, size.1));
             let pass_result: Result<bool, String> = async {
             self.refine_fence(epoch)?;
-            let source = native_mask_upload(base_url.clone(), encode_png(&current)?).await?;
+            let source = native_mask_upload(base_url.clone(), encode_png(&current)?, None).await?;
             self.refine_fence(epoch)?;
             let mut mask = match task {
                 Some(mask) => decode_png(&mask.png)?,
@@ -533,7 +533,7 @@ impl Jobs {
             let (x, y, width, height, tw, th) = (&crop["x"], &crop["y"], &crop["width"], &crop["height"], &crop["targetWidth"], &crop["targetHeight"]);
             crate::logs::push(crate::logs::Source::Deas, &format!("INFO: origin=auto-refine stage=crop series={series} pass={pass_index}/{passes} mask_source={mask_source} x={x} y={y} width={width} height={height} target_width={tw} target_height={th}"));
             self.refine_fence(epoch)?;
-            let mask = native_mask_upload(base_url.clone(), encode_png(&mask)?).await?;
+            let mask = native_mask_upload(base_url.clone(), encode_png(&mask)?, None).await?;
             let pass = pass_intent(
                 &intent,
                 &source,
@@ -596,11 +596,16 @@ async fn fetch_input_png(base: &str, image: &str) -> Result<Pixels, String> {
     let mut url = crate::validate_base_url(base)?
         .join("view")
         .map_err(|_| "Invalid input endpoint")?;
+    // A Studio scratch upload lives in the backend's temp folder (`jobs::native_mask_upload`).
+    let (image, kind) = match image.strip_suffix(crate::jobs::TEMP_SUFFIX) {
+        Some(name) => (name, "temp"),
+        None => (image, "input"),
+    };
     let (folder, filename) = image.rsplit_once('/').unwrap_or(("", image));
     url.query_pairs_mut()
         .append_pair("filename", filename)
         .append_pair("subfolder", folder)
-        .append_pair("type", "input");
+        .append_pair("type", kind);
     let mut response = client()?
         .get(url)
         .send()
@@ -1021,7 +1026,7 @@ mod tests {
             .expect("Set DEAS_SAM_TEST_URL to an isolated test backend");
         let pixels = fetch_input_png(&base, "astronaut.png").await.unwrap();
         assert_eq!((pixels.width, pixels.height), (512, 512));
-        let uploaded = native_mask_upload(base.clone(), encode_png(&pixels).unwrap())
+        let uploaded = native_mask_upload(base.clone(), encode_png(&pixels).unwrap(), None)
             .await
             .unwrap();
         let intent = json!({"recipeId":"checkpoint-text-to-image-diagnostic","version":1,
@@ -1521,6 +1526,10 @@ mod tests {
     fn auto_refine_native_input_ids_and_masks_only_settings() {
         assert!(native_png_input(
             "deas-inputs/00000000-0000-0000-0000-000000000001.png"
+        ));
+        // PR12 decision 1: the content-addressed mask form rides the same predicate.
+        assert!(native_png_input(
+            "deas-masks/9f2c6b1d4e7a8053c1b9d6f0e2a4c7891b3d5f0a2c4e6b8d0f1a3c5e7b9d1f3a.png"
         ));
         assert!(!native_png_input("deas-inputs/../secret.png"));
         assert!(!native_png_input("/etc/passwd"));

@@ -21,6 +21,26 @@ const qwenAllowlist: RecipeAllowlist = {
   diffusionModels: [intent.checkpoint], textEncoders: [qwenDiffusion.textEncoder], clipTypes: ['qwen_image'], vaes: [qwenDiffusion.vae], images: nativeReference.images,
 };
 
+test('MiniMax H3 Image compiles the conditioning node with prompt, canvas, VAE and its latent output', () => {
+  const diffusion = { textEncoder: 'qwen3vl_32b_minimax_h3_int8_convrot.safetensors', clipType: 'minimax', vae: 'minimax_h3_image_vae_fp16.safetensors', family: 'minimax-h3-image' };
+  const available: RecipeAllowlist = {
+    ...allowlist,
+    nodes: ['UNETLoader', 'CLIPLoader', 'VAELoader', 'MiniMaxH3ImageConditioning', 'ConditioningZeroOut', 'KSampler', 'VAEDecode', 'SaveImage'],
+    schedulers: ['euler', 'simple'],
+    diffusionModels: [intent.checkpoint], textEncoders: [diffusion.textEncoder], clipTypes: ['minimax'], vaes: [diffusion.vae],
+  };
+  const g = compileRecipe({ ...intent, family: 'minimax-h3-image', width: 2048, height: 2048, steps: 6, cfg: 1, sampler: 'euler', scheduler: 'simple', diffusion }, available).graph;
+  // Official Comfy-Org H3-Image template shape: node 2 is the conditioning node (prompt + canvas +
+  // VAE), node 4 is gone, the negative stays the family zero-out, and the sampler latent is output 1.
+  assert.equal(g['2'].class_type, 'MiniMaxH3ImageConditioning');
+  assert.deepEqual(g['2'].inputs, { clip: ['C', 0], vae: ['V', 0], prompt: 'a quiet forest', width: 2048, height: 2048 });
+  assert.equal(g['4'], undefined);
+  assert.deepEqual(g['3'], { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['2', 0] } });
+  assert.deepEqual(g['5'].inputs.positive, ['2', 0]);
+  assert.deepEqual(g['5'].inputs.negative, ['3', 0]);
+  assert.deepEqual(g['5'].inputs.latent_image, ['2', 1]);
+});
+
 test('Anima LoRA compatibility is graph-neutral when off and requires the reported loader when on', () => {
   const anima = { ...intent, family: 'anima',
     diffusion: { family: 'anima', textEncoder: 'clip.safetensors', clipType: 'stable_diffusion', vae: 'vae.safetensors' },
@@ -77,7 +97,7 @@ test('Qwen native references encode both prompts in order and use the exact firs
 test('Qwen native reference trust boundary rejects malformed, mixed, unsupported and unaligned requests', () => {
   const qwen = { ...intent, diffusion: qwenDiffusion, nativeImageReference: nativeReference };
   for (const r of [null, [], {}, { images: ['first.png'] }, { ...nativeReference, method: 'other' },
-    { ...nativeReference, images: [] }, { ...nativeReference, images: Array(5).fill('first.png') },
+    { ...nativeReference, images: [] }, { ...nativeReference, images: Array(17).fill('first.png') },
     { ...nativeReference, images: [null] }, { ...nativeReference, images: [{ image: 'first.png', strength: 1 }] },
     { ...nativeReference, images: new Array(1) }, { ...nativeReference, strength: 1 }, { ...nativeReference, visionModel: 'vision' },
     ...['../x', '/x', 'x\\y', 'https://x', 'x%20', 'x\u0000', ' x'].map(image => ({ ...nativeReference, images: [image] })),
@@ -157,15 +177,34 @@ test('MOSS skip layers chain core Simple SLG between the model and sampler, opti
   const d = { ...qwenDiffusion, clipType: 'moss_image' };
   const a = { ...qwenAllowlist, clipTypes: ['moss_image'], nodes: [...qwenAllowlist.nodes.filter(n => !['TextEncodeQwenImage21', 'ImageScale'].includes(n)), 'EmptyFlux2LatentImage', 'CLIPTextEncode', 'SkipLayerGuidanceDiTSimple'] };
   const input = { ...intent, diffusion: d };
-  assert.equal(compileRecipe(input, a).graph.S, undefined);
-  assert.equal(compileRecipe({ ...input, skipLayers: '' }, a).graph.S, undefined);
+  assert.equal(compileRecipe(input, a).graph.SLG, undefined);
+  assert.equal(compileRecipe({ ...input, skipLayers: '' }, a).graph.SLG, undefined);
   const g = compileRecipe({ ...input, skipLayers: '22, 24, 26' }, a).graph;
-  assert.deepEqual(g.S, { class_type: 'SkipLayerGuidanceDiTSimple', inputs: { model: ['1', 0], double_layers: '', single_layers: '22, 24, 26', start_percent: 0.0, end_percent: 1.0 } });
-  assert.deepEqual(g['5'].inputs.model, ['S', 0]);
-  assert.ok(compileRecipe({ ...input, skipLayers: '0, 41' }, a).graph.S);
+  assert.deepEqual(g.SLG, { class_type: 'SkipLayerGuidanceDiTSimple', inputs: { model: ['1', 0], double_layers: '', single_layers: '22, 24, 26', start_percent: 0.0, end_percent: 1.0 } });
+  assert.deepEqual(g['5'].inputs.model, ['SLG', 0]);
+  assert.ok(compileRecipe({ ...input, skipLayers: '0, 41' }, a).graph.SLG);
   for (const bad of [22, '22,,24', 'a22', '1234', '22 24', '42', '999', '22, 42']) rejects({ ...input, skipLayers: bad }, a, 'INVALID_INPUT', 'skipLayers');
   rejects({ ...intent, skipLayers: '22' }, qwenAllowlist, 'INVALID_INPUT', 'skipLayers');
   rejects({ ...input, skipLayers: '22' }, { ...a, nodes: a.nodes.filter(n => n !== 'SkipLayerGuidanceDiTSimple') }, 'MISSING_CAPABILITY', 'SkipLayerGuidanceDiTSimple');
+});
+
+test('MOSS skip layers keep their own graph id beside the resize and refine chains', () => {
+  // The SLG node and the i2i resize ImageScale used to share the graph key "S": the
+  // resize entry overwrote the SLG node and the sampler's model link landed on an
+  // IMAGE node (the backend's `model, received_type(IMAGE) mismatch`).
+  const d = { ...qwenDiffusion, clipType: 'moss_image' };
+  const a = { ...qwenAllowlist, clipTypes: ['moss_image'], nodes: [...qwenAllowlist.nodes.filter(n => !['TextEncodeQwenImage21'].includes(n)), 'EmptyFlux2LatentImage', 'CLIPTextEncode', 'SkipLayerGuidanceDiTSimple', 'VAEEncode', 'DEAS_ImagePostprocessGate'] };
+  const input = { ...intent, diffusion: d, skipLayers: '22', inputImage: 'first.png', denoise: 0.37, inputResize: { width: 512, height: 768, crop: 'disabled' } };
+  const g = compileRecipe(input, a).graph;
+  assert.equal(g.SLG.class_type, 'SkipLayerGuidanceDiTSimple');
+  assert.equal(g.S.class_type, 'ImageScale');
+  assert.deepEqual(g['5'].inputs.model, ['SLG', 0]);
+  assert.deepEqual(g['9'].inputs.pixels, ['S', 0]);
+  // The refine bag keeps its own lane: the second pass samples through the same SLG model.
+  const paired = compileRecipe({ ...input, refine: { width: 512, height: 768, denoise: 0.25 } }, a).graph;
+  assert.deepEqual(paired.R5.inputs.model, ['SLG', 0]);
+  assert.deepEqual(paired.R5.inputs.latent_image, ['RE', 0]);
+  assert.equal(paired.S.class_type, 'ImageScale');
 });
 
 test('baseline diagnostic compiles deterministic built-in graph, never Director readiness', () => {

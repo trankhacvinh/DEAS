@@ -41,7 +41,7 @@ async fn cancel_fixture(
     }));
     let data = fixture.clone();
     let (base, task) = server_with_headers(move |path, body, headers| {
-        let mut f = data.lock().unwrap();
+        let mut f = data.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if path == "GET /comfy/object_info HTTP/1.1" { return (200,nodes().to_string()); }
         if path == "POST /comfy/prompt HTTP/1.1" {
             f.submissions+=1;
@@ -59,7 +59,7 @@ async fn cancel_fixture(
                 let (lock, condition) = &*release;
                 let (_guard, timeout) = condition.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |released| !*released).unwrap();
                 assert!(!timeout.timed_out(), "test did not release HTTP readback");
-                f=data.lock().unwrap();
+                f=data.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             }
             if f.mode=="auth" { return (f.code,"private-token-response".into()); }
             if f.mode=="foreign-history" {return (200,json!({"foreign":{}}).to_string());}
@@ -437,6 +437,7 @@ async fn running_interrupt_rejected_lost_invalid_reply_never_retries_and_preserv
 
 #[tokio::test]
 async fn running_interrupt_requires_authority_confirmation_idle_known_identity_and_lifecycle() {
+    let _gate = crate::resources::fence_test_gate();
     let (jobs, id, f, task) = cancel_fixture("interrupt-still-running", 200).await;
     assert!(jobs
         .interrupt_running(id.clone(), false, interrupt_owner())
@@ -795,6 +796,7 @@ async fn pending_cancel_readback_preserves_running_and_completed_races() {
 
 #[tokio::test]
 async fn pending_cancel_rechecks_lifecycle_before_mutation_and_after_readback() {
+    let _gate = crate::resources::fence_test_gate();
     for change_at in [3, 4, 5] {
         let (jobs, id, f, task) = cancel_fixture("pending", 200).await;
         let calls = Arc::new(AtomicUsize::new(0));

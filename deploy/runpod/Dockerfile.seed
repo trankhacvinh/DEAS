@@ -3,8 +3,8 @@
 # Pass a desktop image digest from the SAME commit as this source.
 ARG DESKTOP_IMAGE
 FROM ${DESKTOP_IMAGE} AS prepare
-ARG COMFY_REVISION=4bfb6f835adb046b3759a8cf7d1049f1bd07eb66
-ARG DASIWA_REVISION=4ed60b75a1097bca4c15b65f9c5a190066be77cc
+ARG COMFY_REVISION=4543fb7c0eaf3a23800dfc3c7f574fdc64bd4bff
+ARG DASIWA_REVISION=1e2a4a472b1593c0fa9be37ea80da498cff15ac4
 USER root
 RUN install -d -m 0700 -o 10001 -g 10001 /workspace/deas \
     && gosu deas /usr/bin/deas --cloud-prepare-seed "$COMFY_REVISION" "$DASIWA_REVISION" \

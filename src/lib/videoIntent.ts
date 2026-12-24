@@ -61,9 +61,28 @@ export interface VideoPost {
  /** MiniMax H3 de-rope second pass (generation only, never TVE); `lora` = turbo pass, absent = base model. */
  derope?:{ preset:DeropePreset; inject:typeof deropeInjects[number]; lora?:string; keepBackground?:boolean; distilled?:true };
 }
+/** Whether the Stream control can run this chain window by window from the decoded frames (PLAN P-02d):
+ * model upscale or RelayVSR with optional RIFE. One mirror of `jobs_video_post.rs::post_streamable`
+ * (RTX refine/frame generation, Seamless loop and De-rope need the whole clip). */
+export function postStreamable(p:VideoPost):boolean{
+ return !p.rtx&&!p.loop&&!p.derope&&(!p.frameGeneration||p.frameGeneration.engine==='rife');
+}
 /** `DaSiWa_RTX_UpscalerRefiner.disk_output` (issue #86). */
 export const diskOutputModes=['off','auto','always'] as const;
 export type DiskOutputMode=typeof diskOutputModes[number];
+/** The engine's RTX leg law as ONE mirror (`src-tauri/src/jobs_video_post.rs::rtx_post_leg_refusal`,
+ * applied at both the compiler and the door): the RTX stage cannot yet measure these legs' output
+ * canvas, so a row carrying any of them beside `rtxPost` is refused by name. A row refuses when it
+ * carries `refine`, `inputResize` or `inpaintCrop`, or a `latentUpscale` that reshapes the latent
+ * (`scale` != 1 — absent reads as 1 — or the `regenerate` block). The image intent builder checks the
+ * composed row with it, and the run row re-checks after the inpaint crop leg rides (W1). */
+export function rtxPostRefusedLeg(row:{refine?:unknown;inputResize?:unknown;inpaintCrop?:unknown;latentUpscale?:{scale?:number;regenerate?:unknown}}|undefined|null):boolean{
+ if(!row)return false;
+ if(row.refine!==undefined||row.inputResize!==undefined||row.inpaintCrop!==undefined)return true;
+ const u=row.latentUpscale;
+ if(u!==undefined){const scale=u.scale??1;return scale!==1||u.regenerate!==undefined;}
+ return false;
+}
 const multiplierOk=(m:unknown)=>Number.isInteger(m)&&(m as number)>=2&&(m as number)<=16;
 const chunkFramesOk=(n:unknown)=>Number.isInteger(n)&&(n as number)>=1&&(n as number)<=1024;
 export const isVideoPost=(v:unknown):v is VideoPost=>{
@@ -148,7 +167,7 @@ export type H3JoinIntentV1={readonly recipeId:'h3-join';readonly version:1;reado
  |{readonly kind:'segments';readonly session:string;readonly chain:readonly string[];readonly copyVideo?:boolean;readonly smoothAudioSeams?:boolean;readonly filenamePrefix?:string}
  |{readonly kind:'files';readonly files:readonly {readonly filename:string;readonly trimStart?:number|null;readonly trimEnd?:number|null}[];readonly copyVideo?:boolean;readonly smoothAudioSeams?:boolean;readonly filenamePrefix?:string}}};
 /** TVE tab: enhance an uploaded source video with the same chain (native `compile_enhance`); the source stays the baseline. */
-export interface VideoEnhanceIntentV1 { readonly audioEnhance?:AudioEnhanceIntent; readonly recipeId:'video-enhance'; readonly version:1; readonly sourceVideo:string; readonly frameRate:number; readonly seed:number; readonly videoPost:VideoPost; readonly output?:Omit<VideoOutput,'imageFormat'|'imageCompression'>; readonly outputPrefix?:string }
+export interface VideoEnhanceIntentV1 { readonly audioEnhance?:AudioEnhanceIntent; readonly recipeId:'video-enhance'; readonly version:1; readonly sourceVideo:string; readonly frameRate:number; readonly seed:number; readonly videoPost:VideoPost; readonly output?:Omit<VideoOutput,'imageFormat'|'imageCompression'>; readonly outputPrefix?:string; /** PLAN P-09d: enhance only this part of the source (Core `Video Slice`), in seconds. */ sourceRange?: { start: number; duration: number };}
 export const isVideoEnhanceIntent=(i:{recipeId:string}):i is VideoEnhanceIntentV1=>i.recipeId==='video-enhance';
 /** Frame counts as the owner's workflows compute them: LTX/Wan `round(s·fps/8)·8+1`, MiniMax H3 `17k+5` at 24 fps (snapped up). */
 export function videoFrames(family:VideoFamily,seconds:number,fps:number):number{

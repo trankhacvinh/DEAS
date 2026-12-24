@@ -1260,7 +1260,9 @@ test.each(['qwen-image-2.1','qwen-image-2.1-turbo','krea-2','moss-image'])('refe
  fireEvent.drop(cards()[1],{dataTransfer:transfer});fireEvent.dragEnd(cards()[0],{dataTransfer:transfer});
  expect(names()).toEqual(['two.png','one.png']);
  promptDrop('image','/outside/three.png');promptDrop('image','/outside/four.png');
- expect(promptDrop('image','/outside/five.png').dropEffect).toBe('none');expect(cards()).toHaveLength(4);
+ const refCap=family.startsWith('qwen-image-2.1')?16:4;
+ if(refCap===4)expect(promptDrop('image','/outside/five.png').dropEffect).toBe('none');
+ expect(cards()).toHaveLength(4);
  expect(cards().map(card=>card.dataset.referencePosition)).toEqual(['1','2','3','4']);
  expect(cards().map(card=>card.querySelector('.wb-reference-position')!.textContent)).toEqual(['1','2','3','4']);
  for(const card of cards()){
@@ -1283,6 +1285,38 @@ test.each(['qwen-image-2.1','qwen-image-2.1-turbo','krea-2','moss-image'])('refe
  await waitFor(()=>expect(runWorkbenchJob).toHaveBeenCalledTimes(1));
  expect(vi.mocked(uploadInput).mock.calls.map(call=>call[1])).toEqual(['/outside/two.png','/outside/three.png','/outside/one.png','/outside/four.png']);
  expect(vi.mocked(runWorkbenchJob).mock.calls[0][1]).toMatchObject({nativeImageReference:{method:family==='qwen-image-2.1-turbo'?'qwen-image-2.1':family,images:['uploaded/two.png','uploaded/three.png','uploaded/one.png','uploaded/four.png']}});
+ // The Qwen 2.1 native-reference cap is 16 pictures (the core TextEncodeQwenImage21 autogrow
+ // limit image_1..image_16); once full, further drops stay blocked. Other native methods keep 1..4 here.
+ if(refCap>4){
+  // One synchronous drop can be absorbed by the pending auto-assign path, so feed past the cap
+  // and assert the settled state instead of a per-drop effect.
+  for(let n=5;n<=refCap+3;n++)promptDrop('image',`/outside/${n}.png`);
+  expect(cards()).toHaveLength(refCap);
+  expect(promptDrop('image',`/outside/${refCap+9}.png`).dropEffect).toBe('none');
+ }
+});
+
+test('h3 image rows put the picture to edit first and the references after it',async()=>{
+ vi.mocked(scanModels).mockResolvedValue([
+  {category:'diffusion_models',name:'qwen.safetensors',family:'minimax-h3-image',path:'/m/q',size:1,info:null},
+  {category:'text_encoders',name:'qwen3vl_32b_minimax_h3_int8_convrot.safetensors',family:'minimax-h3-image',path:'/m/e',size:1,info:null},
+  {category:'vae',name:'minimax_h3_image_vae_fp16.safetensors',family:'minimax-h3-image',path:'/m/v',size:1,info:null},
+ ]);
+ vi.mocked(checkRecipePrerequisites).mockResolvedValue(refsEvidence);
+ localStorage.setItem('deas.pref.studio.run.checkpoint','"qwen.safetensors"');
+ const props={endpoint:evidence.baseUrl,roots:{models:'/m'}};
+ const view=render(<I18nProvider><Workbench {...props}/></I18nProvider>);
+ await waitFor(()=>expect(document.querySelector<HTMLButtonElement>('[data-run]')!.disabled).toBe(false));
+ // The h3 flow takes the first dropped picture as the one to edit (<Picture 1>, the node's
+ // image_1) - not as a reference - and the next pictures ride after it as <Picture n> references.
+ // Read through the Run Plan intent; the submit path uploads through the same order.
+ promptDrop('image','/outside/edit.png');
+ expect(document.querySelectorAll('[data-reference-controls]')).toHaveLength(0);
+ promptDrop('image','/outside/two.png');
+ expect(document.querySelectorAll('[data-reference-controls]')).toHaveLength(1);
+ view.rerender(<I18nProvider><Workbench {...props} planVisible/></I18nProvider>);
+ const preview=JSON.parse(document.querySelector('[data-plan-intent]')!.textContent!);
+ expect(preview.nativeImageReference).toEqual({method:'minimax-h3',images:['/outside/edit.png','/outside/two.png']});
 });
 
 test.each([
@@ -2412,9 +2446,33 @@ test('an Upscale-alone output restores the generation from its source upload, it
  const saved=captureStudioSettings();
  expect(screen.getByLabelText('Prompt')).toHaveProperty('value','the original prompt');
  expect(saved).toMatchObject({'studio.run.seed':122329910,'studio.run.width':896,'studio.run.height':1152,'studio.run.resolution':'fixed','studio.run.aspect':'7:9',
-  'studio.run.textEncoder':'qwen3vl_4b_bf16.safetensors','studio.run.vae':'QwenImage/qwen_image_vae.safetensors','studio.run.upscale':2,'studio.run.upscaleModel':'2x-up.safetensors','studio.run.post':false});
+  // The source's encoder and VAE are exactly what Auto picks for Krea 2: they stay Auto, no "All files".
+  'studio.run.textEncoder':'','studio.run.vae':'','studio.run.componentOverrides':{textEncoders:false,vaes:false,audioVaes:false,textProjections:false},'studio.run.upscale':2,'studio.run.upscaleModel':'2x-up.safetensors','studio.run.post':false});
  expect(saved['studio.run.loras']).toEqual([{name:'Krea2/style.safetensors',strength:0.25,enabled:true}]);
  expect(screen.queryByText(/Not carried over:/)).toBeNull();expect(runWorkbenchJob).not.toHaveBeenCalled();
+});
+
+test('Use these settings changes only what must change: the current resolution mode stays when it yields the size, a non-Auto component is set and opens All files only for its own slot',async()=>{
+ const krea=[{category:'diffusion_models',name:'Krea2/k.safetensors',family:'krea-2'},{category:'text_encoders',name:'qwen3vl_4b_bf16.safetensors'},{category:'text_encoders',name:'custom_te.safetensors'},
+  {category:'vae',name:'QwenImage/qwen_image_vae.safetensors'},{category:'vae',name:'wan_2.1_vae.safetensors'}].map(m=>({...m,path:'/m/'+m.name,size:1,info:null}));
+ vi.mocked(scanModels).mockResolvedValue(krea);
+ vi.mocked(checkRecipePrerequisites).mockResolvedValue(evidence);
+ localStorage.setItem('deas.pref.studio.run.resolution','"model"');localStorage.setItem('deas.pref.studio.run.aspect','"1:1"');localStorage.setItem('deas.pref.studio.run.width','640');localStorage.setItem('deas.pref.studio.run.height','480');
+ const graph={'1':{class_type:'UNETLoader',inputs:{unet_name:'Krea2/k.safetensors',weight_dtype:'default'}},C:{class_type:'CLIPLoader',inputs:{clip_name:'custom_te.safetensors',type:'krea2'}},
+  V:{class_type:'VAELoader',inputs:{vae_name:'wan_2.1_vae.safetensors'}},'2':{class_type:'CLIPTextEncode',inputs:{clip:['C',0],text:'a restored prompt'}},'3':{class_type:'CLIPTextEncode',inputs:{clip:['C',0],text:''}},
+  '9':{class_type:'EmptyLatentImage',inputs:{width:1024,height:1024,batch_size:1}},
+  '5':{class_type:'KSampler',inputs:{model:['1',0],positive:['2',0],negative:['3',0],latent_image:['9',0],seed:7,steps:8,cfg:1,sampler_name:'euler',scheduler:'simple',denoise:1}},'6':{class_type:'VAEDecode',inputs:{samples:['5',0],vae:['V',0]}}};
+ vi.mocked(readImageMetadata).mockResolvedValue([['prompt',JSON.stringify(graph)]]);
+ render(<I18nProvider><Workbench endpoint={evidence.baseUrl} roots={{models:'/m',input:'/in'}}/></I18nProvider>);
+ await waitFor(()=>expect(document.querySelector('[data-model-picker]')).toHaveProperty('value','Krea2/k.safetensors'));
+ settingsDrop('/outside/restored.png');
+ await waitFor(()=>expect(screen.getByLabelText('Prompt')).toHaveProperty('value','a restored prompt'));
+ expect(captureStudioSettings()).toMatchObject({
+  // Model size at 1:1 already gives 1024x1024 for Krea 2: mode, aspect and the stored fixed size are untouched.
+  'studio.run.resolution':'model','studio.run.aspect':'1:1','studio.run.width':640,'studio.run.height':480,'studio.run.seed':7,
+  // custom_te is outside the filtered Krea list (All files opens for encoders only); wan_2.1_vae is listed but not Auto's first pick.
+  'studio.run.textEncoder':'custom_te.safetensors','studio.run.vae':'wan_2.1_vae.safetensors',
+  'studio.run.componentOverrides':{textEncoders:true,vaes:false,audioVaes:false,textProjections:false}});
 });
 
 test('an H3 model without a VAE suggests the Comfy-Org VAE files, filtered to the H3 VAEs',async()=>{
@@ -2442,4 +2500,19 @@ test('an H3 model without a VAE suggests the Comfy-Org VAE files, filtered to th
  expect(dialog.textContent).toContain('minimax_h3_video_vae_fp16.safetensors');
  expect(dialog.textContent).not.toContain('minimax_h3_t2va_bf16');
  expect(runWorkbenchJob).not.toHaveBeenCalled();
+});
+
+test('LTX with two passes sends the spatial upscaler the picker shows when the user never touched it',async()=>{
+ localStorage.setItem('deas.pref.studio.run.pipeline','"t2v"');
+ localStorage.setItem('deas.pref.studio.run.checkpoint',JSON.stringify('LTX2/ltx.safetensors'));
+ localStorage.setItem('deas.pref.studio.run.video',JSON.stringify({seconds:2,fps:24,passes:2,upscaler:'',shiftHigh:5,shiftLow:5,refinerStep:2,shiftVideo:10,shiftAudio:3,audioVae:'',textProjection:''}));
+ vi.mocked(scanModels).mockResolvedValue([...ltxModels]);
+ const shown='ltx-2.3-spatial-upscaler-x2-1.1.safetensors';
+ vi.mocked(checkRecipePrerequisites).mockResolvedValue({...videoEvidence,allowlist:{...videoEvidence.allowlist,nodes:[...videoEvidence.allowlist.nodes,'DEAS_VideoPostprocessGate','LatentUpscaleModelLoader','LTXVLatentUpsampler'],latentUpscaleModels:[shown],textEncoders:[ltxModels[1].name,ltxModels[2].name],vaes:[ltxModels[3].name,ltxModels[4].name]}});
+ vi.mocked(runWorkbenchJob).mockImplementation(async()=>({id:'job-p',baseUrl:'http://127.0.0.1:7801/',promptId:'p',state:'succeeded',outputs:[],error:null,generationReady:false,intent:vi.mocked(runWorkbenchJob).mock.lastCall![1]} as JobStatus));
+ render(<I18nProvider><Workbench endpoint="http://127.0.0.1:7801" roots={{models:'/m'}}/></I18nProvider>);
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Run'})).toHaveProperty('disabled',false));
+ fireEvent.click(screen.getByRole('button',{name:'Run'}));
+ await waitFor(()=>expect(runWorkbenchJob).toHaveBeenCalled());
+ expect(vi.mocked(runWorkbenchJob).mock.calls[0][1]).toMatchObject({family:'ltx-2',ltx:{passes:2,spatialUpscaler:shown}});
 });

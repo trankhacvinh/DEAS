@@ -2,26 +2,32 @@
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 use reqwest::Url;
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 use serde::Deserialize;
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 use sha2::{Digest, Sha256};
+#[cfg(any(
+    test,
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 use std::time::Duration;
 use tauri::Manager;
@@ -29,19 +35,19 @@ use tauri::Manager;
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 const API: &str = "https://api.github.com/repos/darksidewalker/DEAS/releases/latest";
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 const MAX_BINARY: u64 = 256 * 1024 * 1024;
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 const MAX_METADATA: u64 = 1024 * 1024;
 static UPDATING: AtomicBool = AtomicBool::new(false);
@@ -50,7 +56,7 @@ static RESTART_READY: AtomicBool = AtomicBool::new(false);
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 #[derive(Deserialize)]
 struct Release {
@@ -62,7 +68,7 @@ struct Release {
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 #[derive(Deserialize)]
 struct Asset {
@@ -96,7 +102,7 @@ pub(crate) fn version(tag: &str) -> Option<(u64, u64, u64)> {
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 #[derive(Clone, Copy)]
 struct Platform {
@@ -106,14 +112,19 @@ struct Platform {
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Format {
     #[cfg_attr(all(windows, not(test)), allow(dead_code))]
     Elf,
-    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    #[cfg_attr(not(any(test, all(windows, target_arch = "x86_64"))), allow(dead_code))]
     Pe,
+    #[cfg_attr(
+        not(any(test, all(windows, target_arch = "aarch64"))),
+        allow(dead_code)
+    )]
+    PeArm64,
 }
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 const LINUX: Platform = Platform {
@@ -125,6 +136,37 @@ const WINDOWS: Platform = Platform {
     asset: "deas.exe",
     label: "Windows x86_64",
 };
+#[cfg(any(test, all(windows, target_arch = "aarch64")))]
+const WINDOWS_ARM64: Platform = Platform {
+    asset: "deas-windows-arm64.exe",
+    label: "Windows ARM64",
+};
+
+/// The release platform this Windows build replaces itself with.
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn windows_platform() -> Platform {
+    #[cfg(target_arch = "aarch64")]
+    {
+        WINDOWS_ARM64
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        WINDOWS
+    }
+}
+
+/// The PE machine this Windows build validates its downloaded executable against.
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn windows_format() -> Format {
+    #[cfg(target_arch = "aarch64")]
+    {
+        Format::PeArm64
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        Format::Pe
+    }
+}
 
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 fn select<'a>(release: &'a Release, current: &str) -> Result<Option<&'a Asset>, String> {
@@ -134,7 +176,7 @@ fn select<'a>(release: &'a Release, current: &str) -> Result<Option<&'a Asset>, 
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 fn select_for<'a>(
     release: &'a Release,
@@ -193,7 +235,7 @@ fn log(level: &str, message: &str) {
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 fn allowed_url(url: &Url) -> bool {
     url.scheme() == "https"
@@ -214,7 +256,7 @@ fn allowed_url(url: &Url) -> bool {
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
@@ -230,7 +272,7 @@ fn client() -> Result<reqwest::Client, String> {
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 async fn response(
     client: &reqwest::Client,
@@ -295,7 +337,7 @@ async fn response(
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 async fn latest(
     client: &reqwest::Client,
@@ -335,7 +377,7 @@ fn validate_binary(file: &mut std::fs::File, size: u64, asset: &Asset) -> Result
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 fn validate_as(
     file: &mut std::fs::File,
@@ -372,7 +414,20 @@ fn validate_as(
         return Err("Update binary SHA-256 mismatch".into());
     }
     if format == Format::Pe {
-        return pe_x86_64(file, &header);
+        return pe_image(
+            file,
+            &header,
+            0x8664,
+            "Release asset is not a Windows x86-64 executable",
+        );
+    }
+    if format == Format::PeArm64 {
+        return pe_image(
+            file,
+            &header,
+            0xAA64,
+            "Release asset is not a Windows ARM64 executable",
+        );
     }
     // ELF64 little-endian x86_64 executable/shared PIE; archives and other architectures fail closed.
     if &header[..7] != b"\x7fELF\x02\x01\x01"
@@ -384,35 +439,40 @@ fn validate_as(
     Ok(())
 }
 
-/// PE32+ x86-64 executable image (not a DLL); installers/archives and other machines fail closed.
+/// PE32+ executable image (not a DLL) for `expected_machine`; installers/archives and other
+/// machines fail closed.
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
-fn pe_x86_64(file: &mut std::fs::File, header: &[u8; 64]) -> Result<(), String> {
+fn pe_image(
+    file: &mut std::fs::File,
+    header: &[u8; 64],
+    expected_machine: u16,
+    not_pe: &str,
+) -> Result<(), String> {
     use std::io::{Read, Seek, SeekFrom};
-    const NOT_PE: &str = "Release asset is not a Windows x86-64 executable";
     if &header[..2] != b"MZ" {
-        return Err(NOT_PE.into());
+        return Err(not_pe.into());
     }
     let offset = u32::from_le_bytes([header[60], header[61], header[62], header[63]]);
     if !(64..=4096).contains(&offset) {
-        return Err(NOT_PE.into());
+        return Err(not_pe.into());
     }
     // Signature, COFF header (20 bytes) and the optional-header magic.
     let mut pe = [0u8; 26];
     file.seek(SeekFrom::Start(offset.into()))
         .and_then(|_| file.read_exact(&mut pe))
-        .map_err(|_| NOT_PE)?;
+        .map_err(|_| not_pe)?;
     let characteristics = u16::from_le_bytes([pe[22], pe[23]]);
     if &pe[..4] != b"PE\0\0"
-        || u16::from_le_bytes([pe[4], pe[5]]) != 0x8664
+        || u16::from_le_bytes([pe[4], pe[5]]) != expected_machine
         || characteristics & 0x0002 == 0
         || characteristics & 0x2000 != 0
         || u16::from_le_bytes([pe[24], pe[25]]) != 0x20b
     {
-        return Err(NOT_PE.into());
+        return Err(not_pe.into());
     }
     Ok(())
 }
@@ -430,7 +490,7 @@ async fn download(
 #[cfg(any(
     test,
     all(target_os = "linux", target_arch = "x86_64"),
-    all(windows, target_arch = "x86_64")
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 async fn download_as(
     client: &reqwest::Client,
@@ -642,7 +702,7 @@ async fn run(confirmed: bool, _auth: &crate::auth::AuthState) -> Result<bool, St
             .await
             .map_err(|_| "Application update timed out; original retained".to_string())?
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         tokio::time::timeout(Duration::from_secs(300), windows::update(_auth))
             .await
@@ -650,31 +710,36 @@ async fn run(confirmed: bool, _auth: &crate::auth::AuthState) -> Result<bool, St
     }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
-        all(windows, target_arch = "x86_64")
+        all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
     )))]
     {
         unsupported(crate::repo::newer_release(_auth).await?)
     }
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
 #[path = "app_update_windows.rs"]
 mod windows;
 
 /// Startup: remove the executable a Windows self-update renamed aside. No-op elsewhere.
 pub fn cleanup_previous_update() {
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
     windows::cleanup_previous();
 }
 
 /// Whether this build can replace its own executable: the raw Linux x86_64 binary (not an
-/// AppImage) or the Windows x86_64 exe (rename swap). The update dialog skips the app step where
-/// this is false instead of failing "Everything".
+/// AppImage) or the Windows x86_64/ARM64 exe (rename swap). The update dialog skips the app step
+/// where this is false instead of failing "Everything".
 pub(crate) fn self_update_supported() -> bool {
-    cfg!(all(windows, target_arch = "x86_64"))
-        || (cfg!(all(target_os = "linux", target_arch = "x86_64"))
-            && std::env::var_os("APPIMAGE").is_none()
-            && std::env::var_os("APPDIR").is_none())
+    cfg!(all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )) || (cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && std::env::var_os("APPIMAGE").is_none()
+        && std::env::var_os("APPDIR").is_none())
 }
 
 /// Windows swaps the binary while DEAS runs, so the user picks when to restart (OK / Later).
@@ -687,24 +752,33 @@ pub(crate) fn restart_prompt() -> bool {
 /// Issue #64: after the rename swap, the *running* image reports its own path as `<exe>.old`, so
 /// anything that resolves "the current executable" from the live process relaunches the old build -
 /// or, as measured on the test PC, appears to restart at all. The swap records the path instead.
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
 static RESTART_TARGET: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
 fn remember_restart_target(path: &std::path::Path) {
     if let Ok(mut slot) = RESTART_TARGET.lock() {
         *slot = Some(path.to_path_buf());
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn recorded_restart_target() -> Option<std::path::PathBuf> {
     RESTART_TARGET.lock().ok().and_then(|slot| slot.clone())
 }
 
 /// Which program a restart has to launch: the path the swap recorded, otherwise the running image -
 /// and never the renamed-aside `<exe>.old` file, which is the build the update just replaced.
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
 fn restart_executable(
     running: &std::path::Path,
     recorded: Option<&std::path::Path>,
@@ -725,7 +799,7 @@ fn restart_executable(
     test,
     not(any(
         all(target_os = "linux", target_arch = "x86_64"),
-        all(windows, target_arch = "x86_64")
+        all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
     ))
 ))]
 fn unsupported(newer: Option<String>) -> Result<bool, String> {
@@ -746,7 +820,67 @@ pub async fn native_app_update(
 ) -> Result<bool, String> {
     // Cache the original executable path before Linux replacement unlinks its inode.
     tauri::process::current_binary(&app.env()).map_err(|_| "Cannot locate restart executable")?;
-    execute(confirmed, &auth).await
+    let replaced = execute(confirmed, &auth).await?;
+    if replaced {
+        // Record the build now on disk so the UI can report it before the restart
+        // (issue #113): the running image keeps its compile-time version until then.
+        if let Ok(Some(tag)) = crate::repo::newer_release(&auth).await {
+            record_installed_version(&app, &tag);
+        }
+    }
+    Ok(replaced)
+}
+
+/// The build recorded as installed on disk, distinct from the running image's
+/// compile-time version: an in-place app update replaces the binary, but the
+/// running process keeps reporting its own build until it restarts (issue #113).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppVersion {
+    pub running: String,
+    pub installed: String,
+}
+
+fn version_file(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("deas-app.json"))
+}
+
+fn record_installed_version(app: &tauri::AppHandle, tag: &str) {
+    write_version(version_file(app).as_deref(), tag);
+}
+
+/// Pure halves of the record, so the tests need no `AppHandle`.
+fn write_version(path: Option<&std::path::Path>, tag: &str) {
+    let Some(path) = path else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(
+        path,
+        serde_json::to_vec(&serde_json::json!({ "version": tag })).unwrap_or_default(),
+    );
+}
+
+fn read_version(path: Option<&std::path::Path>, running: &str) -> String {
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("version")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| running.to_string())
+}
+
+#[tauri::command]
+pub fn native_installed_app_version(app: tauri::AppHandle) -> AppVersion {
+    let running = env!("CARGO_PKG_VERSION").to_string();
+    let installed = read_version(version_file(&app).as_deref(), &running);
+    AppVersion { running, installed }
 }
 
 async fn execute(confirmed: bool, auth: &crate::auth::AuthState) -> Result<bool, String> {
@@ -769,6 +903,181 @@ async fn execute(confirmed: bool, auth: &crate::auth::AuthState) -> Result<bool,
 /// kills the cycle mid-leg. Extracted so the refusal is testable without a live `AppHandle`.
 fn restart_fence_gate() -> Result<(), String> {
     crate::resources::fence_wait("application restart").map_or(Ok(()), Err)
+}
+
+/// The repository tarball the documentation refresh downloads (issue #113): one
+/// request carrying the whole `docs/` tree at the default branch, which is what
+/// a fresh checkout would carry.
+#[cfg(any(
+    test,
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+const DOCS_TARBALL: &str = "https://api.github.com/repos/darksidewalker/DEAS/tarball/main";
+
+/// What a documentation refresh wrote: file count, the commit the tarball was
+/// cut at, and the folder it landed in.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsUpdate {
+    pub files: usize,
+    pub commit: String,
+    pub path: String,
+}
+
+/// Refresh the repository documentation into `<environment>/docs`, replacing its
+/// contents so it mirrors a fresh checkout. Explicit and idempotent; also runs
+/// as part of an upgrade-all (issue #113). The download/extract machinery is
+/// self-update-platform only; elsewhere the command answers honestly.
+#[tauri::command]
+pub async fn native_update_docs(
+    app: tauri::AppHandle,
+    auth: tauri::State<'_, crate::auth::AuthState>,
+) -> Result<DocsUpdate, String> {
+    #[cfg(any(
+        test,
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+    ))]
+    {
+        refresh_docs(app, auth).await
+    }
+    #[cfg(not(any(
+        test,
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+    )))]
+    {
+        let _ = (app, auth);
+        Err("Documentation refresh is unavailable on this platform".to_string())
+    }
+}
+
+#[cfg(any(
+    test,
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+async fn refresh_docs(
+    app: tauri::AppHandle,
+    auth: tauri::State<'_, crate::auth::AuthState>,
+) -> Result<DocsUpdate, String> {
+    let root = app.state::<crate::install::Engine>().environment_root()?;
+    let docs = root.join("docs");
+    let client = client()?;
+    let url = Url::parse(DOCS_TARBALL).map_err(|_| "Invalid documentation URL")?;
+    let authorization = auth.authorization("github", &url)?;
+    let response = response(&client, DOCS_TARBALL, MAX_BINARY, authorization, true).await?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| "Documentation download transport failed")?;
+    let (files, commit) = extract_docs(&bytes, &docs)?;
+    Ok(DocsUpdate {
+        files,
+        commit,
+        path: docs.display().to_string(),
+    })
+}
+
+/// Extract the `docs/` tree from a repository tarball into `docs`, replacing its
+/// contents; returns the file count and the commit the tarball was cut at. The
+/// tarball root is `<owner>-<repo>-<shortsha>`; only files under `docs/` land,
+/// and anything already under `docs/` that the archive did not carry is pruned,
+/// because the folder is fully owned by this refresh.
+#[cfg(any(
+    test,
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+fn extract_docs(tarball: &[u8], docs: &std::path::Path) -> Result<(usize, String), String> {
+    let decoder = flate2::read::GzDecoder::new(tarball);
+    let mut archive = tar::Archive::new(decoder);
+    let mut written: HashSet<String> = HashSet::new();
+    let mut commit = String::new();
+    for entry in archive
+        .entries()
+        .map_err(|_| "Documentation archive is unreadable")?
+    {
+        let mut entry = entry.map_err(|_| "Documentation archive entry failed")?;
+        let path = entry
+            .path()
+            .map_err(|_| "Documentation archive path failed")?
+            .to_path_buf();
+        let Some(first) = path.components().next() else {
+            continue;
+        };
+        let prefix = first.as_os_str().to_string_lossy().to_string();
+        if commit.is_empty() {
+            commit = prefix.rsplit('-').next().unwrap_or("").to_string();
+        }
+        let rel = path.strip_prefix(&prefix).unwrap_or(&path);
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let Some(in_docs) = rel_str.strip_prefix("docs/") else {
+            continue;
+        };
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let target = docs.join(in_docs);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| "Cannot create documentation folder")?;
+        }
+        entry
+            .unpack(&target)
+            .map_err(|_| "Documentation file failed to write")?;
+        written.insert(in_docs.to_string());
+    }
+    if written.is_empty() {
+        return Err("The repository archive carried no docs/ tree".into());
+    }
+    prune_docs(docs, &written)?;
+    Ok((written.len(), commit))
+}
+
+/// Remove files under `docs/` the refresh did not just write.
+#[cfg(any(
+    test,
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+fn prune_docs(docs: &std::path::Path, written: &HashSet<String>) -> Result<(), String> {
+    let mut existing = Vec::new();
+    collect_files(docs, docs, &mut existing);
+    for (path, rel) in existing {
+        if !written.contains(&rel) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(
+    test,
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+fn collect_files(
+    base: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<(std::path::PathBuf, String)>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(base, &path, out);
+        } else if path.is_file() {
+            let rel = path
+                .strip_prefix(base)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((path, rel));
+        }
+    }
 }
 
 /// Only a successful, confirmed replacement authorizes restarting this process.
@@ -801,7 +1110,7 @@ pub fn native_app_restart(
     if RESTART_READY.swap(false, Ordering::AcqRel) {
         log("INFO", "Restarting DEAS to load the updated executable");
         engine.shutdown_backend();
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             // Issue #64: Tauri's restart resolves the live image, which after the swap answers as
             // `<exe>.old`. Launch the recorded path ourselves and exit; a failed launch is an error
@@ -832,7 +1141,7 @@ pub fn native_app_restart(
                 }
             }
         }
-        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        #[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
         // Tauri can restart directly if posting its exit event fails.
         app.request_restart();
     }

@@ -373,6 +373,55 @@ fn model_check_second_encoder_uses_projection_slot_and_override_never_hides_corr
 }
 
 #[test]
+fn ltx_text_projection_slot_refuses_a_plain_text_encoder_even_with_the_override() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("text_encoders");
+    std::fs::create_dir(&dir).unwrap();
+    let write = |name: &str, keys: &[&str]| {
+        let mut head = json!({});
+        for (i, key) in keys.iter().enumerate() {
+            head[*key] = json!({"dtype":"U8","shape":[1],"data_offsets":[i, i + 1]});
+        }
+        let header = serde_json::to_vec(&head).unwrap();
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(header);
+        bytes.extend(vec![0u8; keys.len()]);
+        std::fs::write(dir.join(name), bytes).unwrap();
+    };
+    write(
+        "gemma-plain.safetensors",
+        &[
+            "language_model.model.layers.0.mlp.down_proj.weight",
+            "language_model.model.embed_tokens.weight",
+        ],
+    );
+    write(
+        "projection.safetensors",
+        &[
+            "text_embedding_projection.audio_aggregate_embed.weight",
+            "text_embedding_projection.video_aggregate_embed.weight",
+        ],
+    );
+    let context = |projection: &str| {
+        json!({"family":"ltx-2","textEncoder":"gemma.gguf","ltx":{"textProjection":projection},
+            "componentOverrides":{"textEncoders":true,"vaes":true,"audioVaes":true,"textProjections":true}})
+    };
+    let mut models = LocalModels {
+        roots: vec![root.path().into()],
+        selected: vec![],
+        context: context("gemma-plain.safetensors"),
+    };
+    let err = models.validate().unwrap_err();
+    assert!(err.contains("MODEL_COMPONENT_MISMATCH"), "{err}");
+    assert!(err.contains("not an LTX text projection"), "{err}");
+    models.context = context("projection.safetensors");
+    assert!(models.validate().is_ok());
+    // GGUF or missing files are not judged by this header check.
+    models.context = context("projection.gguf");
+    assert!(models.validate().is_ok());
+}
+
+#[test]
 fn model_check_top_level_audio_vae_uses_audio_vae_slot() {
     // Standalone `h3-face-refine` carries `audioVae` at the top level, not in a block.
     let root = tempfile::tempdir().unwrap();
@@ -801,4 +850,104 @@ fn gguf_image_models_load_via_gguf_nodes_and_loras_stay_rejected() {
         compile(&draft).unwrap()["1"]["class_type"],
         "CheckpointLoaderSimple"
     );
+}
+
+#[test]
+fn h3_refuses_a_text_encoder_of_another_width_even_with_the_override() {
+    // Owner report 2026-12-17: an H3 run with qwen3.5_9b (4096-wide) died at sampling with
+    // `mat1 and mat2 shapes cannot be multiplied (207x4096 and 5120x5376)`.
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("text_encoders");
+    std::fs::create_dir(&dir).unwrap();
+    let write = |name: &str, key: &str, dtype: &str, shape: [u64; 2]| {
+        let head = json!({ key: {"dtype":dtype,"shape":shape,"data_offsets":[0, 1]} });
+        let header = serde_json::to_vec(&head).unwrap();
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(header);
+        bytes.push(0);
+        std::fs::write(dir.join(name), bytes).unwrap();
+    };
+    write(
+        "qwen3.5_9b_int8_convrot.safetensors",
+        "model.language_model.embed_tokens.weight",
+        "I8",
+        [248320, 4096],
+    );
+    write(
+        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "model.embed_tokens.weight",
+        "I8",
+        [151936, 5120],
+    );
+    write(
+        "packed.safetensors",
+        "model.embed_tokens.weight",
+        "U8",
+        [151936, 2560],
+    );
+    let overrides =
+        json!({"textEncoders":true,"vaes":true,"audioVaes":true,"textProjections":true});
+    let video = |encoder: &str| json!({"family":"minimax-h3","textEncoder":encoder,"componentOverrides":overrides});
+    let mut models = LocalModels {
+        roots: vec![root.path().into()],
+        selected: vec![],
+        context: video("qwen3.5_9b_int8_convrot.safetensors"),
+    };
+    let err = models.validate().unwrap_err();
+    assert!(err.contains("MODEL_COMPONENT_MISMATCH"), "{err}");
+    assert!(
+        err.contains("outputs 4096-wide features, minimax-h3 needs 5120"),
+        "{err}"
+    );
+    models.context = video("qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors");
+    assert!(models.validate().is_ok());
+    // Bit-packed storage, GGUF and files the backend registers elsewhere make no claim.
+    for name in [
+        "packed.safetensors",
+        "encoder.gguf",
+        "elsewhere.safetensors",
+    ] {
+        models.context = video(name);
+        assert!(models.validate().is_ok(), "{name}");
+    }
+    // The image family reaches the same gate through its `diffusion` block.
+    models.context = json!({"diffusion":{"family":"minimax-h3-image","textEncoder":"qwen3.5_9b_int8_convrot.safetensors"}});
+    assert!(models
+        .validate()
+        .unwrap_err()
+        .contains("minimax-h3-image needs 5120"));
+    // Families without a declared width are not judged.
+    models.context = json!({"diffusion":{"family":"moss-image","textEncoder":"qwen3.5_9b_int8_convrot.safetensors"}});
+    assert!(models.validate().is_ok());
+}
+
+#[test]
+fn text_encoder_width_reads_the_local_h3_and_qwen_files_when_present() {
+    // Live, read-only: a local text_encoders folder named by DEAS_LIVE_TEXT_ENCODERS (skipped otherwise).
+    let Some(dir) = std::env::var_os("DEAS_LIVE_TEXT_ENCODERS") else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    for (name, width) in [
+        ("qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", Some(5120)),
+        (
+            "qwen3vl_32b_minimax_h3_int4_convrot.safetensors",
+            Some(5120),
+        ),
+        (
+            "qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors",
+            Some(4096),
+        ),
+        ("qwen3vl_8b_int8_convrot.safetensors", Some(4096)),
+        ("umt5_xxl_fp8_e4m3fn_scaled.safetensors", Some(4096)),
+    ] {
+        let path = dir.join(name);
+        if path.is_file() {
+            assert_eq!(
+                crate::model_families::text_encoder_width(&path),
+                width,
+                "{name}"
+            );
+        }
+    }
 }

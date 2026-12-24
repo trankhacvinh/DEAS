@@ -7,6 +7,7 @@
 //! signature — upload tooling stamps `modelspec.architecture` wrong constantly.
 use serde::{Deserialize, Serialize};
 
+mod ace_music_flash;
 mod ace_step;
 
 /// Automatic ACE identity provenance, independent of a user's family declaration.
@@ -50,6 +51,11 @@ struct Family {
     forge_variants: Vec<ForgeVariant>,
     #[serde(default, rename = "clipType")]
     clip_type: Option<String>,
+    /// Feature width the DiT's text projection takes (MiniMax H3: `condition_proj.weight`
+    /// [5376, 5120], measured on every local H3 checkpoint 2026-12-17). A text encoder of another
+    /// width fails only at sampling with a raw `mat1 and mat2` error, so it is refused up front.
+    #[serde(default, rename = "textEncoderWidth")]
+    text_encoder_width: Option<u64>,
     #[serde(default, rename = "skipLayerCount")]
     skip_layer_count: Option<u64>,
     #[serde(default)]
@@ -82,6 +88,11 @@ struct Family {
     /// Conditioning node that also carries the latent (Mage-Flow's TextEncodeMageFlowEdit: outputs positive/negative/latent).
     #[serde(default, rename = "encodeNode")]
     encode_node: Option<String>,
+    /// Conditioning node that carries prompt+canvas and the image latent as an extra output
+    /// (MiniMax H3 Image's MiniMaxH3ImageConditioning: outputs positive/latent; the negative stays
+    /// a separate `ConditioningZeroOut` via `negative: "zero"`). `latent` is the 0-based output index.
+    #[serde(default, rename = "condNode")]
+    cond_node: Option<CondNode>,
     /// Image/video pipeline ids this family's native recipes implement.
     #[serde(default)]
     pipelines: Vec<String>,
@@ -115,10 +126,33 @@ struct ModelSlot {
     primary: bool,
 }
 
+/// A conditioning node that emits the image latent beside the positive conditioning.
+#[derive(Deserialize)]
+struct CondNode {
+    node: String,
+    latent: u64,
+}
+
 #[derive(Deserialize, Default)]
 struct VideoPoints {
     #[serde(default, rename = "modelSlots")]
     model_slots: Vec<ModelSlot>,
+    /// Intent/graph family a catalog family runs as when it differs from its own id
+    /// (LTX 2.5 runs as `ltx-2`: the compiler differs only in encoder loading).
+    #[serde(default, rename = "intentFamily")]
+    intent_family: Option<String>,
+}
+
+/// True when a header-detected family may back an intent for `expected`: identical ids, or
+/// the detected family declares `expected` as its `intentFamily` (a native LTX 2.5 checkpoint
+/// detected as `ltx-2.5` is exactly what an `ltx-2` intent loads). The converse does not hold:
+/// an `ltx-2` intent naming a 2.3 file is fine, but a `ltx-2.5` intent must not accept 2.3.
+pub(crate) fn family_matches_intent(expected: &str, detected: &str) -> bool {
+    expected == detected
+        || families()
+            .iter()
+            .find(|f| f.id == detected)
+            .is_some_and(|f| f.video.intent_family.as_deref() == Some(expected))
 }
 
 /// Slot ids a family declares for a multi-file checkpoint, the primary slot first
@@ -173,6 +207,8 @@ pub(crate) struct ImageRecipe {
     pub(crate) patch: Option<(&'static str, f64)>,
     pub(crate) sigma_node: Option<&'static str>,
     pub(crate) encode_node: Option<&'static str>,
+    /// (node, latent-output index) of a prompt+canvas conditioning node (MiniMax H3 Image).
+    pub(crate) cond_node: Option<(&'static str, u64)>,
 }
 
 pub(crate) fn image_recipe(clip_type: &str) -> ImageRecipe {
@@ -216,6 +252,7 @@ fn recipe_of(f: &'static Family) -> ImageRecipe {
             .map(|p| (p.node.as_str(), p.shift.unwrap_or(1.0))),
         sigma_node: f.sigma_node.as_deref(),
         encode_node: f.encode_node.as_deref(),
+        cond_node: f.cond_node.as_ref().map(|c| (c.node.as_str(), c.latent)),
     }
 }
 
@@ -275,6 +312,41 @@ pub(crate) fn component_matches(id: &str, slot: &str, component: &str) -> Option
         .components
         .get(slot)?;
     Some(components.iter().any(|id| id == component))
+}
+
+/// The text-encoder feature width a family's DiT requires (`textEncoderWidth`), if declared.
+pub(crate) fn required_text_encoder_width(id: &str) -> Option<u64> {
+    families().iter().find(|f| f.id == id)?.text_encoder_width
+}
+
+/// Output feature width of a text-encoder file, read from its token embedding
+/// (`*embed_tokens.weight` [vocab, hidden], T5 `shared.weight`). Quantized exports keep that
+/// tensor unpacked (int8 / fp8 / bf16 measured on the local H3, Qwen3.5 and Qwen3-VL files);
+/// `U8` storage may be bit-packed (nvfp4/int4) and is not judged. `None` = no claim (GGUF,
+/// unreadable header, no embedding, packed or disagreeing embeddings).
+pub(crate) fn text_encoder_width(path: &Path) -> Option<u64> {
+    if !safetensors(path) {
+        return None;
+    }
+    let (head, _) = read_header(path)?;
+    let mut widths = [
+        "model.embed_tokens.weight",
+        "model.language_model.embed_tokens.weight",
+        "language_model.model.embed_tokens.weight",
+        "shared.weight",
+    ]
+    .iter()
+    .filter_map(|key| head.get(*key))
+    .map(|tensor| {
+        let dtype = tensor.get("dtype")?.as_str()?;
+        let shape = tensor.get("shape")?.as_array()?;
+        if dtype == "U8" || shape.len() != 2 {
+            return None;
+        }
+        shape[1].as_u64()
+    });
+    let first = widths.next()??;
+    widths.all(|w| w == Some(first)).then_some(first)
 }
 
 /// Structural agreement does not make two variants' execution recipes interchangeable.
@@ -455,35 +527,54 @@ fn shapes_match(f: &Family, shapes: &TensorShapes) -> bool {
 
 /// Validate tensor descriptors and payload bounds without reading any weight bytes.
 fn valid_tensors(head: &serde_json::Map<String, Value>, payload: u64) -> Option<()> {
+    tensor_defect(head, payload).is_none().then_some(())
+}
+
+/// One tensor descriptor's byte range; `None` when dtype, shape or offsets are not well-formed.
+fn tensor_range(tensor: &Value) -> Option<(u64, u64)> {
+    let width = match tensor.get("dtype")?.as_str()? {
+        "BOOL" | "U8" | "I8" | "F8_E4M3" | "F8_E5M2" | "F8_E4M3FN" => 1,
+        "BF16" | "F16" | "I16" | "U16" => 2,
+        "F32" | "I32" | "U32" => 4,
+        "F64" | "I64" | "U64" => 8,
+        _ => return None,
+    };
+    let shape = tensor.get("shape")?.as_array()?;
+    if shape.len() > 8 {
+        return None;
+    }
+    let bytes = shape
+        .iter()
+        .try_fold(width, |n: u64, d| n.checked_mul(d.as_u64()?))?;
+    let offsets = tensor.get("data_offsets")?.as_array()?;
+    if offsets.len() != 2 {
+        return None;
+    }
+    let (start, end) = (offsets[0].as_u64()?, offsets[1].as_u64()?);
+    (end.checked_sub(start)? == bytes).then_some((start, end))
+}
+
+/// Why a safetensors payload is not exactly covered by its tensors, or `None` when it is:
+/// `truncated` (a tensor reaches past the file end), `trailingData` (complete and contiguous,
+/// with bytes after the last tensor - an appended marker crashed the Windows dynamic-VRAM
+/// loader natively, PLAN P-06) or `malformed` (bad descriptor, unknown dtype, gap or overlap).
+fn tensor_defect(head: &serde_json::Map<String, Value>, payload: u64) -> Option<&'static str> {
     let mut ranges = Vec::new();
     for (key, tensor) in head {
         if key == "__metadata__" {
-            if !tensor.as_object()?.values().all(Value::is_string) {
-                return None;
+            if !tensor
+                .as_object()
+                .is_some_and(|m| m.values().all(Value::is_string))
+            {
+                return Some("malformed");
             }
             continue;
         }
-        let width = match tensor.get("dtype")?.as_str()? {
-            "BOOL" | "U8" | "I8" | "F8_E4M3" | "F8_E5M2" | "F8_E4M3FN" => 1,
-            "BF16" | "F16" | "I16" | "U16" => 2,
-            "F32" | "I32" | "U32" => 4,
-            "F64" | "I64" | "U64" => 8,
-            _ => return None,
+        let Some((start, end)) = tensor_range(tensor) else {
+            return Some("malformed");
         };
-        let shape = tensor.get("shape")?.as_array()?;
-        if shape.len() > 8 {
-            return None;
-        }
-        let bytes = shape
-            .iter()
-            .try_fold(width, |n: u64, d| n.checked_mul(d.as_u64()?))?;
-        let offsets = tensor.get("data_offsets")?.as_array()?;
-        if offsets.len() != 2 {
-            return None;
-        }
-        let (start, end) = (offsets[0].as_u64()?, offsets[1].as_u64()?);
-        if end.checked_sub(start)? != bytes || end > payload {
-            return None;
+        if end > payload {
+            return Some("truncated");
         }
         ranges.push((start, end));
     }
@@ -491,24 +582,29 @@ fn valid_tensors(head: &serde_json::Map<String, Value>, payload: u64) -> Option<
     let mut end = 0;
     for (start, next) in ranges {
         if start != end {
-            return None;
+            return Some("malformed");
         }
         end = next;
     }
-    (end == payload).then_some(())
+    (end != payload).then_some("trailingData")
 }
 
-/// safetensors payload completeness: header parses and every tensor range lies inside the file.
-/// `None` for other formats; `Some(false)` for a truncated/partial safetensors.
-pub fn intact(path: &Path) -> Option<bool> {
+/// The integrity defect of a safetensors file: `None` for other formats, `Some(None)` when intact,
+/// `Some(Some(code))` with a [`tensor_defect`] code; an unreadable header counts as `truncated`.
+pub fn integrity_defect(path: &Path) -> Option<Option<&'static str>> {
     if !safetensors(path) {
         return None;
     }
-    Some(
-        read_header(path)
-            .and_then(|(head, payload)| valid_tensors(&head, payload))
-            .is_some(),
-    )
+    Some(match read_header(path) {
+        Some((head, payload)) => tensor_defect(&head, payload),
+        None => Some("truncated"),
+    })
+}
+
+/// safetensors payload completeness: header parses and the tensors cover the payload exactly.
+/// `None` for other formats; `Some(false)` for a truncated, padded or malformed safetensors.
+pub fn intact(path: &Path) -> Option<bool> {
+    integrity_defect(path).map(|defect| defect.is_none())
 }
 
 fn safetensors(path: &Path) -> bool {
@@ -884,6 +980,26 @@ mod gguf_parser_tests {
     }
 }
 
+/// Whether a file picked for the LTX text-projection slot carries the projection ComfyUI's
+/// `ltxv` text-encoder loader needs (`comfy/text_encoders/lt.py`): `Some(false)` for a readable
+/// safetensors without it (for example a plain Gemma text encoder, which loads with an empty
+/// projection and fails at text encode), `None` when the header cannot tell (GGUF, unreadable).
+pub(crate) fn ltx_text_projection_present(path: &Path) -> Option<bool> {
+    if !safetensors(path) {
+        return None;
+    }
+    let (head, _) = read_header(path)?;
+    Some(head.keys().any(|key| {
+        [
+            "text_embedding_projection.weight",
+            "text_embedding_projection.aggregate_embed.weight",
+            "text_embedding_projection.video_aggregate_embed.weight",
+        ]
+        .iter()
+        .any(|suffix| key.ends_with(suffix))
+    }))
+}
+
 /// RelayVSR video super-resolution files (ComfyUI `comfy/ldm/wan/model_vsr.py`, detection in
 /// `comfy/model_detection.py` / `comfy/sd.py`): the one-step Wan keyframe model in `diffusion_models`
 /// and its Flash decoder in `vae`. Measured on the Comfy-Org/RelayVSR release headers (2026-12-06):
@@ -1220,6 +1336,9 @@ pub fn detect_with_evidence(
             if let Some((family, evidence)) = ace_step::classify(keys, arch, shapes, &file) {
                 return (Some(family), Some(evidence));
             }
+            if let Some(family) = ace_music_flash::classify(keys) {
+                return (Some(family.into()), Some(FamilyEvidence::Header));
+            }
         }
     }
     if lora {
@@ -1287,6 +1406,18 @@ pub fn detect_with_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intent_family_alias_accepts_only_the_declaring_family() {
+        assert!(family_matches_intent("ltx-2", "ltx-2"));
+        // Native LTX 2.5 checkpoints detect as ltx-2.5 but run as ltx-2 intents.
+        assert!(family_matches_intent("ltx-2", "ltx-2.5"));
+        assert!(family_matches_intent("ltx-2.5", "ltx-2.5"));
+        // Not symmetric: an ltx-2.5 intent must not accept a 2.3 file, nor any other family.
+        assert!(!family_matches_intent("ltx-2.5", "ltx-2"));
+        assert!(!family_matches_intent("wan", "ltx-2.5"));
+        assert!(!family_matches_intent("ltx-2", "wan"));
+    }
 
     #[test]
     fn split_checkpoint_slots_are_family_data() {
@@ -1384,6 +1515,50 @@ mod tests {
     }
 
     #[test]
+    fn integrity_defect_names_truncation_trailing_data_and_malformed_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, header: serde_json::Value, payload: &[u8]| {
+            let text = header.to_string();
+            let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
+            bytes.extend(text.as_bytes());
+            bytes.extend(payload);
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let w = serde_json::json!({"w":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}});
+        assert_eq!(
+            integrity_defect(&write("ok.safetensors", w.clone(), &[0; 8])),
+            Some(None)
+        );
+        assert_eq!(
+            integrity_defect(&write("short.safetensors", w.clone(), &[0; 4])),
+            Some(Some("truncated"))
+        );
+        // The P-06 file: complete, contiguous tensors plus an appended text marker.
+        let mut marked = vec![0u8; 8];
+        marked.extend(b"\nL2P_bypass_example.safetensors_1785759870\n");
+        let trailing = write("marked.safetensors", w.clone(), &marked);
+        assert_eq!(integrity_defect(&trailing), Some(Some("trailingData")));
+        assert_eq!(intact(&trailing), Some(false));
+        let gap = serde_json::json!({"a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]},
+            "b":{"dtype":"F32","shape":[1],"data_offsets":[8,12]}});
+        assert_eq!(
+            integrity_defect(&write("gap.safetensors", gap, &[0; 12])),
+            Some(Some("malformed"))
+        );
+        let dtype = serde_json::json!({"w":{"dtype":"Q4","shape":[2],"data_offsets":[0,8]}});
+        assert_eq!(
+            integrity_defect(&write("dtype.safetensors", dtype, &[0; 8])),
+            Some(Some("malformed"))
+        );
+        let short_header = dir.path().join("header.safetensors");
+        std::fs::write(&short_header, [200u8, 0, 0, 0, 0, 0, 0, 0, b'{']).unwrap();
+        assert_eq!(integrity_defect(&short_header), Some(Some("truncated")));
+        assert_eq!(integrity_defect(&dir.path().join("x.gguf")), None);
+    }
+
+    #[test]
     fn pixeldit_signature_uses_the_pixel_latent() {
         let dir = tempfile::tempdir().unwrap();
         let t = serde_json::json!({"dtype":"BF16","shape":[1],"data_offsets":[0,2]});
@@ -1402,6 +1577,39 @@ mod tests {
             image_recipe("pixeldit").latent,
             Some("EmptyChromaRadianceLatentImage")
         );
+    }
+
+    #[test]
+    fn ace_music_flash_official_aio_classifies_by_the_core_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = serde_json::json!({"dtype":"BF16","shape":[1],"data_offsets":[0,2]});
+        // The official Comfy-Org int8_convrot AIO header: DiT keys under
+        // model.diffusion_model., the looped LM under text_encoders., decoder under vae.
+        let path = write(
+            dir.path(),
+            "ace_music_v1_flash_int8_convrot.safetensors",
+            serde_json::json!({
+                "model.diffusion_model.embeddings.hk_music_token_pair_proj.weight": t,
+                "model.diffusion_model.layers.23.refiner_key": t,
+                "model.diffusion_model.layers.0.self_attn.qkv.weight": t,
+                "text_encoders.lm.layers.0.self_attn.q_proj.weight": t,
+                "vae.bottleneck_block.act.alpha": t,
+            }),
+        );
+        let (family, evidence) = detect_with_evidence("checkpoints", &path, None);
+        assert_eq!(family.as_deref(), Some("ace-music-flash"));
+        assert_eq!(evidence, Some(FamilyEvidence::Header));
+        // The dropped node-pack wrapper bundle layout is not the official format.
+        let wrapper = write(
+            dir.path(),
+            "ace_music_v1_flash.safetensors",
+            serde_json::json!({
+                "lm.model.language_model.embed_tokens.weight": t,
+                "dit.lyrics_encoder.embed_tokens.weight": t,
+                "decoder.bottleneck_block.act.alpha": t,
+            }),
+        );
+        assert_eq!(detect("checkpoints", &wrapper, None), None);
     }
 
     #[test]
@@ -2100,6 +2308,51 @@ mod tests {
             detect("diffusion_models", &hf, None).as_deref(),
             Some("minimax-h3-hyperflow")
         );
+    }
+
+    #[test]
+    fn minimax_h3_image_signature_splits_from_the_video_families() {
+        let dir = tempfile::tempdir().unwrap();
+        // Real Comfy-Org H3-Image keys (bounded header read 2026-12-09): video + condition projections,
+        // NO audio stream — the same discriminator core uses (comfy/model_detection.py).
+        let image = [
+            "model.diffusion_model.video.patch.proj.weight",
+            "model.diffusion_model.condition.proj.weight",
+            "model.diffusion_model.blocks.0.attn.qkv_proj.weight",
+        ];
+        let p = write_gguf(dir.path(), "minimax_h3_image_pruned.gguf", "", &image);
+        assert_eq!(
+            detect("diffusion_models", &p, None).as_deref(),
+            Some("minimax-h3-image")
+        );
+        // A video checkpoint carries the audio stream and must stay with the video family:
+        // the image family's single-key signature is listed after it and never wins first.
+        let mut video = image.to_vec();
+        video.push("model.diffusion_model.audio.patch.proj.weight");
+        let v = write_gguf(dir.path(), "minimax_h3_video.gguf", "", &video);
+        assert_eq!(
+            detect("diffusion_models", &v, None).as_deref(),
+            Some("minimax-h3")
+        );
+        // Component identities: the image family offers its own VAE and the shared H3 encoder,
+        // while the video family never offers the image VAE.
+        assert_eq!(
+            component_matches("minimax-h3-image", "vaes", "minimax_h3_image_vae"),
+            Some(true)
+        );
+        assert_eq!(
+            component_matches("minimax-h3", "vaes", "minimax_h3_image_vae"),
+            Some(false)
+        );
+        assert_eq!(
+            component_matches("minimax-h3-image", "textEncoders", "minimax_h3"),
+            Some(true)
+        );
+        // Recipe points the compilers read.
+        let recipe = image_recipe_by_id("minimax-h3-image").unwrap();
+        assert_eq!(recipe.cond_node, Some(("MiniMaxH3ImageConditioning", 1)));
+        assert!(recipe.zero_negative && recipe.encode_node.is_none());
+        assert_eq!(canvas_grid(Some("minimax-h3-image")), 16);
     }
 
     #[test]

@@ -50,7 +50,8 @@ describe('automatic-first installation — read-only mock IPC fixtures',()=>{
   mount();
   const menu=screen.getByRole('tablist',{name:'Backend panels'});
   expect(menu.getAttribute('aria-orientation')).toBe('vertical');
-  expect(menu.querySelectorAll('[role="tab"]')).toHaveLength(4);
+  expect(menu.querySelectorAll('[role="tab"]')).toHaveLength(5);
+  expect(screen.getByRole('tab',{name:'Memory'}).hasAttribute('disabled')).toBe(false);
   expect(screen.getByRole('tab',{name:'Startup optimizations'}).hasAttribute('disabled')).toBe(true);
   expect(screen.getByRole('tab',{name:'LLM backend'}).hasAttribute('disabled')).toBe(false);
   expect(screen.getByRole('tab',{name:'Provider authorization'}).getAttribute('aria-selected')).toBe('true');
@@ -310,7 +311,30 @@ describe('automatic-first installation — read-only mock IPC fixtures',()=>{
   expect(installed.mock.calls[0][0]).toEqual(['director','forge','refmods','continuity']);
   view.rerender(<I18nProvider><AiOSetup onConnectExisting={vi.fn()} onInstalled={features=>installed(features)}/></I18nProvider>);
   expect(installed).toHaveBeenCalledTimes(1);
-  expect(vi.mocked(invoke).mock.calls.map(([command])=>command).filter(c=>c!=='native_theme_packs'&&c!=='native_window_read'&&c!=='native_spellcheck_status'&&c!=='native_auth_status'&&c!=='native_repo_stars'&&c!=='native_update_check')).toEqual(['native_install_defaults','native_install_plan','native_install_start','native_backend_gpus']);
+  expect(vi.mocked(invoke).mock.calls.map(([command])=>command).filter(c=>c!=='native_theme_packs'&&c!=='native_window_read'&&c!=='native_spellcheck_status'&&c!=='native_auth_status'&&c!=='native_repo_stars'&&c!=='native_update_check'&&c!=='native_installed_app_version')).toEqual(['native_install_defaults','native_install_plan','native_install_start','native_backend_gpus']);
+ });
+ it('refreshes the documentation from the backend panel and reports the result',async()=>{
+  nativeFixture();const installed=vi.fn();let prepared=plan();
+  vi.mocked(invoke).mockImplementation(async(command,args)=>{
+   if(command==='native_theme_packs')return {directory:'/fixture/env/themes',packs:[],warnings:[]};
+   if(command==='native_llm_read')return defaultLlmConfig;
+   if(command==='native_llm_models')return {models:[],warnings:[]};
+   if(command==='native_install_defaults')return defaults;
+   if(command==='native_install_plan'){prepared=plan((args as {request:NativeInstallRequest}).request);return prepared;}
+   if(command==='native_update_docs')return {files:43,commit:'abc1234',path:'/fixture/env/docs'};
+   if(command==='native_installed_app_version')return {running:'0.4.29',installed:'0.4.29'};
+   return {state:'succeeded',stepId:null,logs:['installed fixture'],error:null};
+  });
+  mount(vi.fn(),installed);open();await screen.findByText('CPU fallback fixture');
+  await screen.findByRole('button',{name:'Start install'});click('Start install');
+  await waitFor(()=>expect(installed).toHaveBeenCalledTimes(1));
+  // A finished install switches to the studio view; the panel lives in the backend view.
+  open();
+  click('Update documentation');
+  await screen.findByText(/Re-read the installed DEAS version/);
+  click('Update now');
+  await screen.findByText(/Documentation updated: 43 files at abc1234/);
+  expect(vi.mocked(invoke).mock.calls.some(([c])=>c==='native_update_docs')).toBe(true);
  });
  it.each(['idle','failed','cancelled'] as const)('does not hand off a native %s install',async state=>{
   nativeFixture();const installed=vi.fn();
@@ -421,10 +445,10 @@ describe('automatic-first installation — read-only mock IPC fixtures',()=>{
   expect(screen.queryByRole('button',{name:'Confirm & continue'})).toBeNull();expect(invoke).not.toHaveBeenCalled();expect(screen.queryByRole('button',{name:'Start install'})).toBeNull();
  });
  it('reads defaults on the initial Backend view; automatic planning never starts installation; final click confirms once',async()=>{
-  nativeFixture();mount();expect(vi.mocked(invoke).mock.calls.filter(([c])=>c!=='native_theme_packs'&&c!=='native_window_read'&&c!=='native_spellcheck_status'&&c!=='native_auth_status'&&c!=='native_repo_stars'&&c!=='native_update_check')).toEqual([['native_install_defaults',{}]]);open();await screen.findByText('CPU fallback fixture');
+  nativeFixture();mount();expect(vi.mocked(invoke).mock.calls.filter(([c])=>c!=='native_theme_packs'&&c!=='native_window_read'&&c!=='native_spellcheck_status'&&c!=='native_auth_status'&&c!=='native_repo_stars'&&c!=='native_update_check'&&c!=='native_installed_app_version')).toEqual([['native_install_defaults',{}]]);open();await screen.findByText('CPU fallback fixture');
   expect(invoke).toHaveBeenCalledWith('native_install_defaults',{});
   await screen.findByRole('button',{name:'Start install'});
-  expect(vi.mocked(invoke).mock.calls.map(([c])=>c).filter(c=>c!=='native_theme_packs'&&c!=='native_window_read'&&c!=='native_spellcheck_status'&&c!=='native_auth_status'&&c!=='native_repo_stars'&&c!=='native_update_check')).toEqual(['native_install_defaults','native_install_plan']);expect(invoke).toHaveBeenCalledWith('native_install_plan',{request});expect(invoke).not.toHaveBeenCalledWith('native_install_start',expect.anything());
+  expect(vi.mocked(invoke).mock.calls.map(([c])=>c).filter(c=>c!=='native_theme_packs'&&c!=='native_window_read'&&c!=='native_spellcheck_status'&&c!=='native_auth_status'&&c!=='native_repo_stars'&&c!=='native_update_check'&&c!=='native_installed_app_version')).toEqual(['native_install_defaults','native_install_plan']);expect(invoke).toHaveBeenCalledWith('native_install_plan',{request});expect(invoke).not.toHaveBeenCalledWith('native_install_start',expect.anything());
   const button=screen.getByRole('button',{name:'Start install'});fireEvent.click(button);fireEvent.click(button);
   await screen.findByText('native fixture log');expect(vi.mocked(invoke).mock.calls.filter(([c])=>c==='native_install_start')).toEqual([['native_install_start',{planId:'fixture-plan',confirmed:true}]]);
   expect(screen.getByLabelText('Storage directory').matches(':disabled')).toBe(true);
@@ -450,6 +474,13 @@ describe('automatic-first installation — read-only mock IPC fixtures',()=>{
   nativeFixture();const late=deferred<typeof defaults>();vi.mocked(invoke).mockImplementation(async(command,args)=>command==='native_llm_read'?defaultLlmConfig:command==='native_llm_models'?{models:[],warnings:[]}:command==='native_install_defaults'?late.promise:plan((args as {request:NativeInstallRequest}).request));
   mount();open();change('Storage directory','/manual');change('Backend','cpu');await screen.findByRole('button',{name:'Start install'});
   await act(async()=>late.resolve({...defaults,storagePath:'/late',backend:'nvidia'}));expect(screen.getByLabelText('Storage directory')).toHaveProperty('value','/manual');expect((screen.getByLabelText('Backend') as HTMLSelectElement).value).toBe('cpu');
+ });
+ it('AMD defaults are accepted: AMD detected, backend preselected and planned',async()=>{
+  nativeFixture();const amd={...defaults,backend:'amd',hardware:{vendor:'AMD',name:'AMD Radeon RX 7900 XT',uuid:'AMD-1002:744c',driverVersion:'32.0.21000.1000',computeCapability:'gfx1100',memoryTotalMib:0},warnings:['AMD ROCm recommended fixture']};
+  vi.mocked(invoke).mockImplementation(async(command,args)=>command==='native_llm_read'?defaultLlmConfig:command==='native_llm_models'?{models:[],warnings:[]}:command==='native_spellcheck_status'?null:command==='native_install_defaults'?amd:plan((args as {request:NativeInstallRequest}).request));
+  mount();open();await screen.findByText('AMD detected');expect(screen.getByText('AMD ROCm recommended fixture')).toBeTruthy();
+  expect(screen.queryByText('Invalid native defaults response')).toBeNull();expect((screen.getByLabelText('Backend') as HTMLSelectElement).value).toBe('amd');
+  await waitFor(()=>expect(invoke).toHaveBeenCalledWith('native_install_plan',{request:{...request,backend:'amd'}}));
  });
  it('failed defaults leave manual editing available without guessing',async()=>{
   nativeFixture();vi.mocked(invoke).mockImplementation(async c=>{if(c==='native_spellcheck_status')return null;throw 'probe unavailable';});mount();open();await screen.findByRole('alert');expect((screen.getByLabelText('Backend') as HTMLSelectElement).value).toBe('');expect((screen.getByLabelText('Storage directory') as HTMLInputElement).value).toBe('');change('Storage directory','/manual');change('Backend','cpu');await waitFor(()=>expect(screen.getAllByRole('alert')).toHaveLength(2));expect(screen.queryByRole('button',{name:'Start install'})).toBeNull();

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useI18n } from '../../i18n/I18nProvider';
-import type { DependencyCheck, NativeBackendGpus, NativeBackendStatus, NativeHardware } from '../../lib/setup';
+import type { DependencyCheck, NativeAppVersion, NativeBackendGpus, NativeBackendStatus, NativeHardware } from '../../lib/setup';
 
 // The GPU selector only renders a response that has the exact native shape; anything else keeps the section hidden.
 function isNativeHardware(value:unknown): value is NativeHardware {
@@ -18,7 +18,7 @@ function isBackendGpus(value:unknown): value is NativeBackendGpus {
 // Option label: card name plus frame-buffer size (MiB → GB, half-GB precision); old manifests may lack the value.
 function gpuLabel(g:NativeHardware){const gb=g.memoryTotalMib&&g.memoryTotalMib>0?Math.round((g.memoryTotalMib/1024)*2)/2:null;return gb===null?g.name:`${g.name} (${Number.isInteger(gb)?gb.toFixed(0):gb.toFixed(1)} GB)`;}
 /** `children` (e.g. the autostart switch) render above the action row; `actions` extend it; `locked` disables lifecycle buttons while the environment is being changed; each `restartSignal` change restarts a running backend (stopped stays stopped). */
-export function OwnedBackendPanel({installSucceeded,onConnectExisting,onStatusChange,autoStart=false,children,actions,locked=false,restartSignal=0,refreshSignal=0}: {installSucceeded:boolean;onConnectExisting:(endpoint:string)=>void;onStatusChange?:(status:NativeBackendStatus|null)=>void;autoStart?:boolean;children?:ReactNode;actions?:ReactNode;locked?:boolean;restartSignal?:number;refreshSignal?:number}) {
+export function OwnedBackendPanel({installSucceeded,onConnectExisting,onStatusChange,autoStart=false,children,actions,locked=false,restartSignal=0,refreshSignal=0,appVersion=null}: {installSucceeded:boolean;onConnectExisting:(endpoint:string)=>void;onStatusChange?:(status:NativeBackendStatus|null)=>void;autoStart?:boolean;children?:ReactNode;actions?:ReactNode;locked?:boolean;restartSignal?:number;refreshSignal?:number;appVersion?:NativeAppVersion|null}) {
  const {t}=useI18n();
  const native=isTauri();
  const [status,setStatus]=useState<NativeBackendStatus|null>(null);
@@ -132,9 +132,12 @@ export function OwnedBackendPanel({installSucceeded,onConnectExisting,onStatusCh
   timer=window.setTimeout(()=>void poll(),1000);
   return ()=>{alive=false;window.clearTimeout(timer);};
  },[native,active,request]);
- // The selector only exists when the installed card is visible among at least two GPUs.
+ // The selector exists when the installed card is visible among at least two GPUs, and as the
+ // recovery after a card swap: the planned card is gone while another NVIDIA GPU is visible.
  const plannedGpu=gpus?.planned??null;
- const gpuChoice=plannedGpu&&gpus&&gpus.gpus.length>=2&&gpus.gpus.some(g=>g.uuid===plannedGpu.uuid)?{planned:plannedGpu,gpus:gpus.gpus}:null;
+ const plannedVisible=!!plannedGpu&&!!gpus?.gpus.some(g=>g.uuid===plannedGpu.uuid);
+ const gpuMissing=!!plannedGpu&&!!gpus&&gpus.gpus.length>=1&&!plannedVisible;
+ const gpuChoice=plannedGpu&&gpus&&(gpuMissing||gpuChanged||(gpus.gpus.length>=2&&plannedVisible))?{planned:plannedGpu,gpus:gpus.gpus}:null;
  // Read-only: the plan records the driver the packages were installed against; a later driver
  // update is expected and needs no reinstall (the native start gate checks the CUDA floor).
  const liveGpu=plannedGpu?gpus?.gpus.find(g=>g.uuid===plannedGpu.uuid)??null:null;
@@ -147,11 +150,14 @@ export function OwnedBackendPanel({installSucceeded,onConnectExisting,onStatusCh
   <p role={status?'status':undefined}>{t(status?`setup.backendLifecycle.${status.state}`:'setup.backendLifecycle.unknown')}</p>
   <p className="aio-help">{t('setup.backendLifecycle.notReady')}</p>
   {status?.endpoint&&<p>{t('setup.backendLifecycle.endpoint')}: <code>{status.endpoint}</code></p>}
+  {appVersion&&<p className="aio-help" data-app-version>{t('setup.appVersion.installed',{version:appVersion.installed})}{appVersion.installed!==appVersion.running&&<span> · {t('setup.appVersion.restart')}</span>}</p>}
   {driverChange&&<p className="aio-help" data-gpu-driver-changed>{t('setup.gpu.driverUpdated',driverChange)}</p>}
   {gpuChoice&&<div className="aio-gpu">
    <h4>{t('setup.gpu.title')}</h4>
+   {gpuMissing&&<p className="aio-help" role="alert" data-gpu-missing>{t('setup.gpu.missing',{name:gpuChoice.planned.name})}</p>}
    <p className="aio-help">{t(active?'setup.gpu.stopFirst':'setup.gpu.help')}</p>
    <select id="backend-gpu-select" aria-label={t('setup.gpu.title')} value={gpuChoice.planned.uuid} disabled={busy||locked||active} onChange={e=>void selectGpu(e.target.value)}>
+    {gpuMissing&&<option value={gpuChoice.planned.uuid} disabled>{t('setup.gpu.missingOption',{name:gpuChoice.planned.name})}</option>}
     {gpuChoice.gpus.map(g=><option key={g.uuid} value={g.uuid}>{gpuLabel(g)}</option>)}
    </select>
    {gpuChanged&&<p role="status">{t('setup.gpu.changed')}</p>}

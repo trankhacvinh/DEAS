@@ -136,6 +136,40 @@ fn jpeg_drops_exif_xmp_iptc_and_comments_only() {
 }
 
 #[test]
+fn jpeg_metadata_between_scans_and_after_the_end_is_dropped() {
+    let seg = |marker: u8, body: &[u8]| {
+        let mut s = vec![0xFF, marker];
+        s.extend(((body.len() + 2) as u16).to_be_bytes());
+        s.extend_from_slice(body);
+        s
+    };
+    let scan = |data: &[u8]| [&seg(0xDA, &[1, 1, 0, 0, 63, 0])[..], data].concat();
+    // A stuffed FF00 and a restart marker belong to the coded data; the next real marker ends it.
+    let first = scan(&[0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD3, 0x56]);
+    let table = seg(0xC4, &[0; 20]);
+    let second = scan(&[0x78, 0x9A]);
+    let end = [0xFF, 0xD9];
+    let source = [
+        &[0xFF, 0xD8][..],
+        &seg(0xE2, b"MPF\0index"),
+        &first,
+        &seg(0xFE, b"secret workflow"),
+        &table,
+        &seg(0xE1, b"Exif\0\0secret"),
+        &second,
+        &end,
+        b"\xFF\xD8 appended preview with secret",
+    ]
+    .concat();
+    let expected = [&[0xFF, 0xD8][..], &first, &table, &second, &end].concat();
+    assert_eq!(strip_jpeg(&source).unwrap(), expected);
+    assert!(
+        strip_jpeg(&[&[0xFF, 0xD8][..], &first].concat()).is_err(),
+        "a picture cut off inside a scan refuses like a cut-off PNG"
+    );
+}
+
+#[test]
 fn webp_drops_exif_xmp_clears_flags_and_keeps_pixels() {
     let pixels: Vec<u8> = (0..8 * 8 * 4).map(|i| (i * 3) as u8).collect();
     let mut original = Vec::new();
@@ -223,6 +257,51 @@ fn cancel_writes_nothing() {
 fn command_is_registered_and_permitted() {
     assert!(include_str!("../permissions/media.toml").contains("\"native_media_export_clean\""));
     assert!(include_str!("main.rs").contains("deas::native_media_export_clean,"));
+    assert!(
+        include_str!("../permissions/media.toml").contains("\"native_media_export_clean_many\"")
+    );
+    assert!(include_str!("main.rs").contains("deas::native_media_export_clean_many,"));
+}
+
+#[test]
+fn batch_export_never_replaces_and_picks_the_next_free_name() {
+    let (root, out) = dirs();
+    let source = root.path().join("raw").join("shot.png");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    let original = tagged_png();
+    fs::write(&source, &original).unwrap();
+    // A foreign file already holds the first name; it must survive byte-identical.
+    fs::write(out.path().join("shot-clean.png"), b"keep").unwrap();
+    let first = export_clean_into(root.path(), &source, out.path()).unwrap();
+    let second = export_clean_into(root.path(), &source, out.path()).unwrap();
+    assert!(first.path.ends_with("shot-clean-2.png"), "{}", first.path);
+    assert!(second.path.ends_with("shot-clean-3.png"), "{}", second.path);
+    assert_eq!(
+        fs::read(out.path().join("shot-clean.png")).unwrap(),
+        b"keep"
+    );
+    let clean = fs::read(&first.path).unwrap();
+    assert!(!png_chunks(&clean)
+        .iter()
+        .any(|n| n == "tEXt" || n == "zTXt"));
+    assert_eq!(png_pixels(&clean), png_pixels(&original));
+    assert_eq!(fs::read(&source).unwrap(), original, "source untouched");
+    assert_eq!(fs::read_dir(out.path()).unwrap().count(), 3, "no temp left");
+}
+
+#[test]
+fn batch_export_refuses_external_media_and_bounds_the_list() {
+    let (root, out) = dirs();
+    let outside = out.path().join("outside.png");
+    fs::write(&outside, tagged_png()).unwrap();
+    assert!(export_clean_into(root.path(), &outside, out.path()).is_err());
+    assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
+    assert_eq!(
+        batch_sources(vec!["/a".into(), "/b".into(), "/a".into()]).unwrap(),
+        vec!["/a".to_string(), "/b".to_string()]
+    );
+    assert!(batch_sources(Vec::new()).is_err());
+    assert!(batch_sources((0..=MAX_BATCH).map(|i| format!("/{i}")).collect()).is_err());
 }
 
 #[test]
@@ -480,4 +559,107 @@ fn replacement_reports_retained_backup_when_cleanup_fails() {
         .unwrap();
     assert!(error.contains(&backup.display().to_string()), "{error}");
     assert_eq!(fs::read(backup).unwrap(), b"old");
+}
+
+#[test]
+fn remux_leaves_out_attached_files_and_covers() {
+    let ffmpeg = |args: &[&str]| {
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-nostdin"])
+            .args(args)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !ffmpeg(&["-version"]) {
+        eprintln!("ffmpeg unavailable; attachment fixture skipped");
+        return;
+    }
+    let (root, out) = dirs();
+    let at = |name: &str| root.path().join(name).to_string_lossy().into_owned();
+    fs::write(at("wf.json"), b"secret workflow").unwrap();
+    fs::write(at("cover.png"), tagged_png()).unwrap();
+    let (video, tone) = ("testsrc=size=64x64:rate=10:duration=1", "sine=duration=1");
+    let (wf, cover, clip, song) = (
+        at("wf.json"),
+        at("cover.png"),
+        at("clip.mkv"),
+        at("song.flac"),
+    );
+    // An attached file used to make the whole export fail (no mimetype left on it).
+    assert!(ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        video,
+        "-f",
+        "lavfi",
+        "-i",
+        tone,
+        "-attach",
+        &wf,
+        "-metadata:s:t",
+        "mimetype=application/json",
+        &clip,
+    ]));
+    assert!(ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        tone,
+        "-i",
+        &cover,
+        "-map",
+        "0",
+        "-map",
+        "1",
+        "-disposition:v",
+        "attached_pic",
+        "-c:v",
+        "copy",
+        &song,
+    ]));
+    for (source, streams) in [(&clip, "video\naudio"), (&song, "audio")] {
+        let source = Path::new(source);
+        let dest = out.path().join(source.file_name().unwrap());
+        export_clean(root.path(), source, Some(&dest)).unwrap();
+        let probe = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&dest)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(probe.stdout).unwrap().trim(), streams);
+        let bytes = fs::read(&dest).unwrap();
+        for gone in [&b"secret workflow"[..], b"prompt", b"tEXt"] {
+            assert!(!bytes.windows(gone.len()).any(|w| w == gone), "{gone:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hanging_tool_is_stopped_at_the_deadline_and_errors_are_kept() {
+    let started = Instant::now();
+    let run = |script: &str, ms: u64| {
+        run_until(
+            Command::new("sh").args(["-c", script]),
+            Duration::from_millis(ms),
+        )
+        .unwrap()
+    };
+    assert_eq!(run("exec sleep 30", 150), None);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        run("echo why >&2; exit 3", 5000),
+        Some((false, "why\n".into()))
+    );
+    // More error text than a pipe holds does not stall it.
+    let (ok, text) = run("head -c 300000 /dev/zero | tr '\\0' x >&2", 9000).unwrap();
+    assert!(ok && text.len() == 300_000);
 }

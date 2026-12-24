@@ -393,18 +393,29 @@ test('Save pack is disabled when empty and saves RefMods-only packs through the 
  expect(saved.refmods).toEqual([{slot:1,name:'chars/hero',enabled:true,strength:0.4,description:'red coat'}]);
 });
 
-test('Director Forge context follows the intent: frame modes from first/last frame, REF2VA references in node order with input paths only',()=>{
+test('Director Forge context follows the intent: frame modes from first/last frame, REF2VA references in node order with input paths; other pictures keep their file for upload',()=>{
  const canvas={width:1024,height:576},base={media:null,lastFrame:null,refs:[],sourceAudio:false,seconds:5,canvas,inputRoot:'/env/in'};
  expect(h3ForgeContext({...base,pipeline:'t2v'})).toEqual({mode:'T2VA',duration:5,canvas,references:[],easy:false});
  const first=at('a.png','image'),last=at('z.png','image','/elsewhere');
  expect(h3ForgeContext({...base,pipeline:'t2v',lastFrame:last}).mode).toBe('L2VA');
  expect(h3ForgeContext({...base,pipeline:'i2v',media:first,lastFrame:last})).toEqual({mode:'FL2VA',duration:5,canvas,easy:false,references:[
-  {kind:'image',path:'a.png',role:'keyframe',subject_group:''},{kind:'image',role:'keyframe',subject_group:''}]});
+  {kind:'image',path:'a.png',role:'keyframe',subject_group:''},{kind:'image',local:'/elsewhere/z.png',role:'keyframe',subject_group:''}]});
  expect(h3ForgeContext({...base,pipeline:'v2v',media:at('v.mp4','video'),sourceAudio:true}).references).toEqual([{kind:'video',role:'motion',stream:'both'}]);
  const refs=[refAt('s.wav','audio',{trimStart:1,trimEnd:4}),refAt('v.mp4','video',{mediaMode:'audio'}),refAt('p.png','image')];
  expect(h3ForgeContext({...base,pipeline:'ref2v',refs}).references).toEqual([
   {kind:'image',path:'p.png',role:'subject',subject_group:'A',easy_role:'character-1'},{kind:'video',role:'motion',stream:'audio'},{kind:'audio',duration_seconds:3}]);
  expect(h3ForgeContext({...base,pipeline:'ref2v',refs}).easy).toBe(false); // labels apply only when every reference is a picture
+});
+
+test('one motion: a video clip carries role one_motion, who performs it and the crop length; plain clips stay motion',()=>{
+ const canvas={width:1024,height:576},base={media:null,lastFrame:null,refs:[],sourceAudio:false,seconds:5,canvas,inputRoot:'/env/in'};
+ const clip=ref('spin.mp4','video',{videoRole:'one_motion',who:[2,1],trimStart:1,trimEnd:3,sourceDuration:8,keep:'the spin at the start'});
+ expect(h3ForgeContext({...base,pipeline:'ref2v',refs:[clip]}).references).toEqual([{kind:'video',role:'one_motion',who:[2,1],stream:'video',duration_seconds:2,keep:'the spin at the start'}]);
+ const plain=ref('structure.mp4','video',{trimStart:0,trimEnd:6,sourceDuration:6});
+ expect(h3ForgeContext({...base,pipeline:'ref2v',refs:[plain]}).references).toEqual([{kind:'video',role:'motion',stream:'video',duration_seconds:6}]);
+ // Switched to Sound only after choosing One motion: the hidden choice does not travel (an audio track has no movement).
+ const sound=ref('spin.mp4','video',{videoRole:'one_motion',who:[2],mediaMode:'audio',trimStart:0,trimEnd:4,sourceDuration:4});
+ expect(h3ForgeContext({...base,pipeline:'ref2v',refs:[sound]}).references).toEqual([{kind:'video',role:'motion',stream:'audio',duration_seconds:4}]);
 });
 
 test('frame Forge context preserves explicit people, axes and boxes without inventing identities',()=>{
@@ -472,16 +483,16 @@ test('the character buttons keep tap order, retain one character, and a new labe
  const view=()=> <I18nProvider><ReferencesPanel refs={refs} onChange={onChange} family="minimax-h3" seconds={5} label={()=>''} onAdd={vi.fn()} onInsert={vi.fn()}/></I18nProvider>;
  const {rerender}=render(view());
  fireEvent.click(screen.getByRole('button',{name:'Edit a.png'}));fireEvent.click(screen.getByText('People & order'));
- fireEvent.click(screen.getByRole('button',{name:'Character 4 in a.png'}));
+ fireEvent.click(screen.getByRole('button',{name:'Subject 4 in a.png'}));
  expect(onChange.mock.lastCall![0][0]).toMatchObject({who:[2,4]});
  refs=onChange.mock.lastCall![0];rerender(view());
- fireEvent.change(screen.getByLabelText('Character order in a.png'),{target:{value:'z'}});
+ fireEvent.change(screen.getByLabelText('Subject order in a.png'),{target:{value:'z'}});
  expect(onChange.mock.lastCall![0][0]).toMatchObject({who:[2,4],whoAxis:'z'});
  refs=onChange.mock.lastCall![0];rerender(view());
- fireEvent.click(screen.getByRole('button',{name:'Character 2 in a.png'}));
+ fireEvent.click(screen.getByRole('button',{name:'Subject 2 in a.png'}));
  expect(onChange.mock.lastCall![0][0]).toMatchObject({who:[4],label:'character-4'});
  refs=onChange.mock.lastCall![0];rerender(view());
- expect(screen.getByRole('button',{name:'Character 4 in a.png'})).toHaveProperty('disabled',true);
+ expect(screen.getByRole('button',{name:'Subject 4 in a.png'})).toHaveProperty('disabled',true);
  fireEvent.change(screen.getByLabelText('Forge label of a.png'),{target:{value:'place'}});
  expect(onChange.mock.lastCall![0][0]).toMatchObject({label:'place',who:undefined,whoAxis:undefined});
 });
@@ -490,10 +501,10 @@ test('spatial order updates the legacy label without claiming left-to-right for 
  const onChange=vi.fn();let refs=[refAt('pair.png','image',{label:'group-21'})];
  const view=()=> <I18nProvider><ReferencesPanel refs={refs} onChange={onChange} family="minimax-h3" seconds={5} label={()=>''} onAdd={vi.fn()} onInsert={vi.fn()}/></I18nProvider>;
  const {rerender}=render(view());fireEvent.click(screen.getByRole('button',{name:'Edit pair.png'}));fireEvent.click(screen.getByText('People & order'));
- fireEvent.change(screen.getByLabelText('Character order in pair.png'),{target:{value:'y'}});
+ fireEvent.change(screen.getByLabelText('Subject order in pair.png'),{target:{value:'y'}});
  expect(onChange.mock.lastCall![0][0]).toMatchObject({label:'character-2',who:[2,1],whoAxis:'y'});
  refs=onChange.mock.lastCall![0];rerender(view());
- fireEvent.change(screen.getByLabelText('Character order in pair.png'),{target:{value:'x'}});
+ fireEvent.change(screen.getByLabelText('Subject order in pair.png'),{target:{value:'x'}});
  expect(onChange.mock.lastCall![0][0]).toMatchObject({label:'group-21',who:[2,1],whoAxis:undefined});
 });
 
@@ -535,7 +546,7 @@ test('manual people boxes can be added, moved by keyboard, renumbered and remove
  fireEvent.keyDown(screen.getByRole('button',{name:'Move person box 1'}),{key:'ArrowRight'});
  expect(onChange.mock.lastCall![0][0].boxes[0].box).toEqual([0.26,0.25,0.76,0.75]);
  refs=onChange.mock.lastCall![0];rerender(view());
- fireEvent.change(screen.getByLabelText('Character number for box 1'),{target:{value:'4'}});
+ fireEvent.change(screen.getByLabelText('Subject number for box 1'),{target:{value:'4'}});
  expect(onChange.mock.lastCall![0][0].boxes[0].n).toBe(4);
  expect(onChange.mock.lastCall![0][0].label).toBe('character-4');
  refs=onChange.mock.lastCall![0];rerender(view());
@@ -554,16 +565,19 @@ test('people-image decode errors reach shared native Logs once, without sending 
  expect(vi.mocked(invoke).mock.calls.filter(([c])=>c==='native_logs_people_image_error')).toEqual([['native_logs_people_image_error']]);
 });
 
-test.each(['input','output'])('Find people on %s preserves existing identities and boxes until explicit Apply',async folder=>{
+test.each(['input','output','elsewhere'])('Find people on %s preserves existing identities and boxes until explicit Apply',async folder=>{
  vi.mocked(invoke).mockClear().mockImplementation(async(c,a)=>{
   if(c==='native_llm_read')return {provider:'ollama',baseUrl:'http://localhost:11434'};
   const route=(a as {route?:string})?.route;
   if(c==='native_forge'&&route==='models')return {models:[{id:'vision:model',label:'Vision fixture'}],errors:{},creativity:[],shot_counts:[],default_shots:'Auto'};
   if(c==='native_forge'&&route==='people')return {people:[{box:[0.1,0.1,0.4,0.9]},{box:[0.6,0.1,0.9,0.9]}]};
+  if(c==='native_input_upload')return 'deas-inputs/0123abcd.png';
   return {cancelled:true};
  });
  const source=refAt('pair.png','image',{label:'character-4',who:[4,2]});
- const refs=[{...source,item:{...source.item,path:`/env/${folder==='input'?'in':'out'}/pair.png`}}],onChange=vi.fn();
+ // A picture outside both folders (e.g. ~/Downloads) is uploaded into input first, as Run does.
+ const at=folder==='elsewhere'?'/home/me/Downloads/pair.png':`/env/${folder==='input'?'in':'out'}/pair.png`;
+ const refs=[{...source,item:{...source.item,path:at}}],onChange=vi.fn();
  render(<I18nProvider><ReferencesPanel refs={refs} onChange={onChange} family="minimax-h3" seconds={5} label={()=>''} onAdd={vi.fn()} onInsert={vi.fn()} inputRoot="/env/in" outputRoot="/env/out" endpoint="http://127.0.0.1:7801" root="/env"/></I18nProvider>);
  expect(vi.mocked(invoke).mock.calls.filter(([c])=>c==='native_forge')).toHaveLength(0);
  fireEvent.click(screen.getByRole('button',{name:'Edit pair.png'}));fireEvent.click(screen.getByText('People & order'));
@@ -572,7 +586,9 @@ test.each(['input','output'])('Find people on %s preserves existing identities a
  const apply=await screen.findByRole('button',{name:'Use detected boxes (replace current)'});
  expect(onChange).not.toHaveBeenCalled();
  const call=vi.mocked(invoke).mock.calls.find(([,a])=>(a as {route?:string})?.route==='people')![1] as {body:Record<string,unknown>};
- expect(call.body).toMatchObject({model:'vision:model',path:folder==='input'?'pair.png':'pair.png [output]'});expect(call.body.request_id).toMatch(/^[a-f0-9-]{36}$/);
+ expect(call.body).toMatchObject({model:'vision:model',path:folder==='input'?'pair.png':folder==='output'?'pair.png [output]':'deas-inputs/0123abcd.png'});expect(call.body.request_id).toMatch(/^[a-f0-9-]{36}$/);
+ expect(call.body).not.toHaveProperty('reference');
+ expect(vi.mocked(invoke).mock.calls.filter(([c])=>c==='native_input_upload')).toEqual(folder==='elsewhere'?[['native_input_upload',{baseUrl:'http://127.0.0.1:7801',path:at}]]:[]);
  fireEvent.click(apply);
  expect(onChange.mock.lastCall![0][0].boxes).toEqual([{n:4,box:[0.1,0.1,0.4,0.9]},{n:2,box:[0.6,0.1,0.9,0.9]}]);
 });
@@ -637,9 +653,9 @@ test('the panel edits the picture label and instructions',()=>{
  fireEvent.click(screen.getByRole('button',{name:'Edit a.png'}));
  const select=screen.getByLabelText('Forge label of a.png') as HTMLSelectElement;
  expect(select.value).toBe('character-1');
- expect(screen.getByRole('option',{name:'Character 1'})).toBeTruthy();
- expect(screen.getByRole('option',{name:'Character 32'})).toHaveProperty('value','character-32');
- expect(screen.getByRole('option',{name:'Characters 2 + 1 (left → right)'})).toHaveProperty('value','group-21');
+ expect(screen.getByRole('option',{name:'Subject 1'})).toBeTruthy();
+ expect(screen.getByRole('option',{name:'Subject 32'})).toHaveProperty('value','character-32');
+ expect(screen.getByRole('option',{name:'Subjects 2 + 1 (left → right)'})).toHaveProperty('value','group-21');
  fireEvent.change(select,{target:{value:'group-21'}});
  expect(onChange.mock.lastCall![0][0]).toMatchObject({label:'group-21'});
  fireEvent.change(select,{target:{value:'style'}});

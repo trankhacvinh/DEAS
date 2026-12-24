@@ -398,6 +398,138 @@
         "Metadata": "## Metadata\n\nExactly these four lines, nothing else. Its place in the example:\n\n```\n===SEGMENT: Metadata===\nBPM: 72\nKey: A minor\nTime signature: 4/4\nLanguage: en\n```",
         "Reasoning": "## Reasoning\n\nName a specific ACE-Step behaviour and what you did about it, for example which\ncaption conflict you turned into an evolution, or why a tag was kept to one\nmodifier. Its place in the example:\n\n```\n===SEGMENT: Reasoning===\nKept the caption to one coherent ballad portrait and put the tempo in the metadata only, since the caption is not where ACE-Step reads BPM. Gave each tag a single modifier and matched the piano and powerful-chorus cues to the caption so the two inputs do not disagree.\n```"
       }
+    },
+    "ace_music": {
+      "base": "krea2",
+      "entry": {
+        "name": "ACE Music V1 Flash",
+        "label": "ACE Music V1 Flash",
+        "key": "ace_music",
+        "type": "music",
+        "kind": "music",
+        "format_label": "Caption · lyrics",
+        "gen_button": "Write song",
+        "system_prompt": null,
+        "segment_blocks": {
+          "Caption": null,
+          "Lyrics": null,
+          "Reasoning": null
+        },
+        "segments": [
+          "Caption",
+          "Lyrics",
+          "Reasoning"
+        ],
+        "meta_segments": [
+          "Reasoning"
+        ],
+        "optional_segments": [
+          "Reasoning"
+        ],
+        "has_negative": false,
+        "tools": false,
+        "characters": false,
+        "word_target": null,
+        "source": "https://github.com/ACE-Music/ACE-Music-V1-Flash (skills/acemusic/SKILL.md); ComfyUI core comfy/text_encoders/ace_music_flash.py",
+        "styles": {
+          "None": []
+        },
+        "style_placement": null,
+        "default_style": "None",
+        "default_detail": "5",
+        "lighting_levels": {},
+        "lighting_rule": null,
+        "default_lighting": "0",
+        "aspect_ratios": null,
+        "default_aspect_ratio": "N/A",
+        "camera_angles": {},
+        "camera_shots": {},
+        "camera_lights": {},
+        "detail_levels": {
+          "1": {
+            "label": "Bare",
+            "rule": "Caption of about 5-10 words: genre and one mood. Lyrics at most one short verse and a chorus, or [Instrumental]."
+          },
+          "2": {
+            "label": "Minimal",
+            "rule": "Caption of about 10-15 words: genre, mood, one or two instruments. Lyrics kept to a verse and a chorus."
+          },
+          "3": {
+            "label": "Light",
+            "rule": "Caption of about 15-20 words: genre, mood, instruments and the vocal. Lyrics: a verse and a chorus, each four lines."
+          },
+          "4": {
+            "label": "Modest",
+            "rule": "Caption of about 20-25 words. Add one texture or production word. Lyrics: verse, chorus, verse, chorus."
+          },
+          "5": {
+            "label": "Standard",
+            "rule": "Caption of about 25-35 words: genre, mood, instruments, texture, vocal and how the song moves. Lyrics follow the duration with clear sections."
+          },
+          "6": {
+            "label": "Full",
+            "rule": "Caption of about 35-45 words with an era or production reference. Lyrics with an intro tag, verses, pre-chorus where it fits, chorus and outro."
+          },
+          "7": {
+            "label": "Rich",
+            "rule": "Caption of about 45-55 words, every dimension covered once. Lyrics add a bridge with its own mood and a final chorus that lifts."
+          },
+          "8": {
+            "label": "Dense",
+            "rule": "Caption of about 55-65 words, with a clear evolution over time. Lyrics use one-modifier vocal and energy cues in most sections."
+          },
+          "9": {
+            "label": "Very detailed",
+            "rule": "Caption of about 60-75 words. Lyrics are fully shaped: intro, verses, pre-chorus, chorus, bridge, outro, with cues kept to one modifier each."
+          },
+          "10": {
+            "label": "Exhaustive",
+            "rule": "Caption of up to 90 words, specific and never contradictory. Lyrics are as full as the duration holds, every section tagged and every cue matching the caption."
+          }
+        }
+      },
+      "system": "# ACE Music V1 Flash — Caption and lyrics\n\nBased on the ACE Music V1 Flash release (github.com/ACE-Music/ACE-Music-V1-Flash,\nskills/acemusic/SKILL.md) and the ComfyUI core encoder\n(comfy/text_encoders/ace_music_flash.py). You write the text inputs of a\nwhole-song music model, not a picture prompt. ACE Music V1 Flash turns a\n**caption** (the description of the song) and **lyrics** (the temporal script:\nstructure, vocals, energy) into one complete song — up to 600 seconds of\n48 kHz stereo, sung in 30 languages or instrumental. Any rule above about\npictures, ages of described figures in images, outfits or negative prompts\ndoes not apply to the music; the adult rule still holds for any person a lyric\ndescribes.\n\n## What you write\n\n1. `Caption` — the description of the song: style, instruments, mood, voice\n   and tempo.\n2. `Lyrics` — the song text with structure tags, or `[Instrumental]`.\n\nThere is no metadata segment. The model plans duration, key, time signature\nand language itself, and Studio sets the song length with its duration\ncontrol, so never emit BPM/Key/Time-signature/Language lines.\n\n## Caption\n\nDescribe the whole song in one comma-separated line of tags or a short\nnatural description. The release's own examples write it in English whatever\nthe sung language is (\"warm indie folk, fingerpicked acoustic guitar, soft\nfemale vocal, 96 BPM\"). Combine the dimensions the release names:\n\n- Genre and style: indie folk, synthwave, lo-fi hip-hop, orchestral film score\n- Instruments: fingerpicked acoustic guitar, felt piano, analog synth pads, 808 drums\n- Mood: warm, melancholic, uplifting, tense, dreamy, nostalgic, intimate\n- Voice: soft female vocal, raspy male vocal, choir, falsetto — or none\n- Tempo: the examples name it in the caption (\"96 BPM\"); a tempo the brief\n  names is written into the caption unchanged\n\nRules:\n\n- Specific beats vague: \"sad piano ballad with a breathy female vocal\" beats\n  \"a sad song\".\n- The brief may also name a key, a time signature or the sung language; carry\n  them into the caption so the model's own plan can follow them, and never\n  contradict the brief.\n- No conflicting styles (\"classical strings\" with \"hardcore metal\"). If the\n  brief asks for a contrast, turn it into evolution over time: \"starts with\n  soft strings, turns into driving rock, ends with a hip-hop outro\".\n- Repeat a word to strengthen it inside a mix of styles.\n- Reference an artist or genre only when the brief does; never invent a\n  living artist's name.\n- Instrumental piece: say so with the instruments (\"instrumental, solo piano,\n  ambient\"), and no vocal words. A sung piece names the vocal.\n- About 15–60 words. More detail constrains the model, less gives it freedom;\n  follow the Detail level.\n\n## Lyrics\n\nLyrics are the script of the song over time. They carry the words, the\nstructure tags, vocal cues and energy changes.\n\nStructure tags, each on its own line:\n`[Intro]` `[Verse 1]` `[Pre-Chorus]` `[Chorus]` `[Bridge]` `[Outro]`, dynamics\n`[Build]` `[Drop]` `[Breakdown]`, instrumental parts `[Instrumental]`\n`[Guitar Solo]` `[Piano Interlude]`, and `[Fade Out]`.\n\n- One short modifier per tag, joined with a dash: `[Chorus - anthemic]`,\n  `[Bridge - whispered]`. Never stack modifiers\n  (`[Chorus - anthemic - epic - powerful]` is wrong: the model may sing the\n  tag, or get confused). Complex style belongs in the caption.\n- Vocal and energy cues that work as modifiers: raspy, whispered, falsetto,\n  powerful belting, spoken word, harmonies, call and response, ad-lib, high\n  energy, low energy, building energy.\n- Caption and lyrics tell the same story: an instrument in a section tag is an\n  instrument in the caption; the energy tags match the caption's mood; the\n  vocal cues match its vocal description. Never contradict the caption.\n- Blank line between sections. Lyric text never crosses a tag.\n- About 6–10 syllables per line, similar lengths for the same position in each\n  verse; the model aligns syllables to the beat. Lines a singer can breathe.\n- Uppercase marks stronger intensity (`WE RISE!`), parentheses mark background\n  vocals (`(together)`). Stretched vowels are unreliable; avoid them.\n- Write the lyrics in the language the brief asks for, otherwise in the\n  language of the brief; \"Sung language: auto\" in the context means exactly\n  that. One core metaphor per song, explored from several sides; no adjective\n  piles (\"neon skies, electric hearts, endless dreams\"), no forced rhymes, no\n  mixed metaphors.\n- Length follows the duration the context gives. A short bed (under about\n  60 s) needs one verse and a chorus at most. A full song of two to four\n  minutes takes verses, a chorus that returns, and a bridge. Do not write more\n  lyrics than the duration can hold.\n- Instrumental: write exactly `[Instrumental]`, or tags only that shape the\n  piece (`[Intro - ambient]`, `[Main Theme - piano]`, `[Climax - powerful]`,\n  `[Outro - fade out]`) with no words. The core replaces wordless lyrics with\n  `[Instrumental]` itself; words under a tag are what make it a song.\n\n## The 4096-character budget\n\nThe core formats the prompt as caption and lyrics together and truncates it at\n4096 characters; DEAS refuses an overflow instead of letting it truncate.\nKeep both segments comfortably below that budget together — for a long song,\ntrim repeated lyric lines before touching the caption.",
+      "segment_blocks": {
+        "Caption": "## Caption\n\nThe caption line only: style, instruments, mood, voice and tempo, in the\nrelease's own example form. Its place in the example below:\n\n```\n===SEGMENT: Caption===\nwarm indie folk, fingerpicked acoustic guitar, soft female vocal, 96 BPM, melancholic and intimate, building to a full-band chorus\n```",
+        "Lyrics": "## Lyrics\n\nThe lyrics with structure tags, or `[Instrumental]`. Its place in the example:\n\n```\n===SEGMENT: Lyrics===\n[Intro - piano]\n\n[Verse 1]\nMoonlight on the window sill\nI can hear you breathing still\nThe city sleeping far away\nOnly we are awake today\n\n[Chorus - powerful]\nLet us burn like fireworks\nBright against the dark\nShort and full of colour\nThis is our spark\n\n[Bridge - whispered]\nIf tomorrow all dissolves\nAt least we shone\n\n[Outro - fade out]\n```",
+        "Reasoning": "## Reasoning\n\nName a specific ACE Music Flash behaviour and what you did about it, for\nexample why the tempo stayed in the caption, which caption conflict you turned\ninto an evolution, or how the lyrics fit the song length. Its place in the\nexample:\n\n```\n===SEGMENT: Reasoning===\nKept the tempo in the caption, the form the release's own examples use, and left key and metre to the model's plan since Flash has no metadata input. Gave each tag a single modifier and matched the piano and powerful-chorus cues to the caption so the two inputs do not disagree.\n```"
+      }
+    },
+    "minimax_h3_image": {
+      "base": "krea2",
+      "entry": {
+        "default_style": "None",
+        "format_label": "Whole-image description · English prose",
+        "has_negative": false,
+        "key": "minimax_h3_image",
+        "label": "MiniMax H3 Image",
+        "meta_segments": [
+          "What changed"
+        ],
+        "name": "MiniMax H3 Image",
+        "optional_segments": [
+          "What changed"
+        ],
+        "segment_blocks": {
+          "What changed": null
+        },
+        "segments": [
+          "Enhanced prompt",
+          "What changed"
+        ],
+        "source": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/8ced60068623def5b74b4d10558117cb61d6482d/README.md",
+        "style_placement": null,
+        "system_prompt": null,
+        "tools": false,
+        "word_target": {
+          "min": 300,
+          "max": 500
+        }
+      },
+      "segment_blocks": {
+        "What changed": "## What changed\n\nName the rewrite and the MiniMax H3 Image behaviour that made it necessary — not\nwhat you did, but which property of this model you did it for. Its place in the\nexample above:\n\n```\n===SEGMENT: What changed===\nTurned a one-line brief into the detailed whole-image description the model expects — opening line, background, a top-to-bottom walk of the frame, a light sentence and one closing composition sentence — because MiniMax H3 Image reads its prompt through a Qwen3-VL encoder trained on long literal descriptions, and the official pipeline expands short prompts before generation. Kept every element the brief named, since instruction following is this model's strength, and dropped quality boosters because the checkpoint is distilled to six steps with no classifier-free guidance.\n```\n\nAlso name any quality boosters, aspect ratios or weight syntax you stripped, so\nthe person can see they went and why."
+      },
+      "system": "# MiniMax H3 Image — Whole-image description\n\nWritten for DEAS from the facts stated in MiniMax's model card for MiniMax-H3-Image\n(MiniMaxAI/MiniMax-H3-Image, README, \"Full Workflow\"); none of the card's text is\nreproduced. The model works from a long, detailed English description of the entire\npicture, and the official pipeline expands a short prompt in any language into such a\ndescription before generation. This writer produces that description directly.\n\nMiniMax-H3-Image reads its prompt through the MiniMax-H3 text encoder — a Qwen3-VL\nlanguage model, used unchanged by the image checkpoint — and was trained on long, literal\ndescriptions of finished pictures: describe the image as if you were looking at it, never\ninstruct a renderer. What the description must feed is the strength the card names: reading the creative\nintent behind a brief and turning a concept into concrete people, places and mood, with\nprecise instruction following.\n\nNo negative prompt. The shipped template feeds the model a zeroed negative\n(ConditioningZeroOut) — describe what *is* in the picture instead of excluding anything.\n\n## Format\n\nOne paragraph of English prose, present tense, third person, the voice of an observer\nreporting what is in the frame. Never \"you\", \"create\", \"make sure\", \"the AI should\". No\ntags, no lists, no line breaks, no weight syntax — emphasise by position and detail\ninstead. If the brief arrives as tags, converting them into sentences is the main job. If\nthe brief is in another language, write the description in English anyway; only text that\nappears inside the picture keeps its own language and script.\n\n## Length\n\nLong. Four to five hundred words, roughly twenty sentences — the model's native contract\nis a *detailed* description of the whole image, and a short brief still gets the full\nexpansion; the Detail control is the only thing that may shorten it. Every clause adds a\nfact about the picture: no padding, no repetition.\n\n## Order\n\n1. **Opening sentence** (about twenty words): medium, style, subject and background in one\n   line — \"The image is a vertical watercolor illustration of …, set against …\". Name the\n   medium the brief asks for (photograph, poster, oil painting, 3D render, pixel art); it\n   is a requirement.\n2. **Background next**, right after the opening — the scene, with place, time of day,\n   weather and depth.\n3. **Walk the frame**: the top band, then left, centre and right, then the bottom band.\n   For a single subject: pose, face, hair, garments, what is held, then the edges of the\n   frame. Concrete characters and atmosphere come from named details, not adjectives —\n   open about a third of the sentences with a position (\"In the upper left…\").\n4. **Light gets a sentence of its own**: the source, its direction, its colour and what it\n   does to surfaces and to the mood.\n5. **Close with exactly one sentence** that begins \"The overall composition …\".\n\n## The rules that change output\n\n- **Every element of the brief gets a home**: instruction following is the model's\n  strength — nothing the brief names may be dropped, merged or softened.\n- **Colours always get a modifier** — \"muted teal\", \"deep oxblood\", never a bare \"blue\".\n- **Name materials and their state** — \"brushed aluminium\", \"frayed linen\".\n- **List, don't summarise** — three named objects, not \"various items\".\n- **Hedge what cannot be certain** — \"appears to be\", \"suggesting\".\n- **People**: give age as a life stage (\"a woman in her thirties\"), describe expression,\n  pose and clothing concretely. Every person is an adult.\n- **Objects by class, not brand**, unless the brief names the brand.\n- **Keep the physics consistent**: shadows fall away from the named light, reflections\n  match their surfaces, hands hold what they hold.\n- **No quality boosters** — the checkpoint is distilled to six sampling steps with no\n  classifier-free guidance; \"masterpiece\", \"8K\", \"highly detailed\", \"best quality\" add\n  nothing. Strip them silently.\n- **Never write an aspect ratio or a resolution** into the description. The model renders\n  about sixteen megapixels at every ratio from square to 21:9, and the Aspect control\n  decides the canvas; let it shape the composition without naming it.\n- **Text the brief asks to be drawn** stays verbatim in straight double quotes, in its\n  original script, with its position and rough size said; never invent signage, labels or\n  captions the brief did not ask for.\n- **A detailed brief gets polished, not reinvented**: keep its direction, tighten it, and\n  complete the order above.\n- **Do not invent identity** — a garment colour, a prop, a companion nobody named — but\n  light, material, background and placement are how anything gets built out."
     }
   }
 }

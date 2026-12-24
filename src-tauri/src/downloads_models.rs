@@ -934,7 +934,9 @@ pub(crate) fn validate_selected_context(
                         &source.dir.path.join(&source.name),
                     );
                 source.verify()?;
-                if detected.as_deref().is_some_and(|id| id != expected)
+                if detected
+                    .as_deref()
+                    .is_some_and(|id| !crate::model_families::family_matches_intent(expected, id))
                     || (expected.starts_with("ace-step") && detected.is_none())
                 {
                     return Err(
@@ -982,6 +984,54 @@ pub(crate) fn relay_vsr_selected_scale(
     })
 }
 
+/// `Some(false)` when the named text-projection file is a readable safetensors without the LTX
+/// projection weights; `None` when it is not found or its header cannot tell.
+pub(crate) fn ltx_text_projection_selected(roots: &[PathBuf], name: &str) -> Option<bool> {
+    let parts: Vec<_> = name.split(['/', '\\']).collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(':'))
+    {
+        return None;
+    }
+    let categories = crate::model_check::categories("textProjections");
+    roots.iter().find_map(|root| {
+        crate::settings::model_locations(root)
+            .into_iter()
+            .filter(|(category, _)| categories.contains(category))
+            .find_map(|(_, base)| {
+                let path = parts.iter().fold(base, |p, part| p.join(part));
+                path.is_file()
+                    .then(|| crate::model_families::ltx_text_projection_present(&path))
+                    .flatten()
+            })
+    })
+}
+
+/// Feature width of a selected text encoder found in DEAS's model roots (header only); `None`
+/// when it is not found locally or the header makes no claim (see `text_encoder_width`).
+pub(crate) fn text_encoder_width_selected(roots: &[PathBuf], name: &str) -> Option<u64> {
+    let parts: Vec<_> = name.split(['/', '\\']).collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(':'))
+    {
+        return None;
+    }
+    let categories = crate::model_check::categories("textEncoders");
+    roots.iter().find_map(|root| {
+        crate::settings::model_locations(root)
+            .into_iter()
+            .filter(|(category, _)| categories.contains(category))
+            .find_map(|(_, base)| {
+                let path = parts.iter().fold(base, |p, part| p.join(part));
+                path.is_file()
+                    .then(|| crate::model_families::text_encoder_width(&path))
+                    .flatten()
+            })
+    })
+}
+
 fn describe(category: &str, base: &Path, path: &Path) -> Result<LocalModel, String> {
     let shown = path
         .to_str()
@@ -1021,8 +1071,9 @@ fn describe(category: &str, base: &Path, path: &Path) -> Result<LocalModel, Stri
     });
     let component =
         crate::model_families::detect_component(category, &header_path).map(str::to_owned);
-    let structural_integrity = crate::model_families::intact(&header_path);
-    let integrity = structural_integrity.and_then(|ok| (!ok).then(|| "truncated".to_owned()));
+    let defect = crate::model_families::integrity_defect(&header_path);
+    let structural_integrity = defect.map(|d| d.is_none());
+    let integrity = defect.flatten().map(str::to_owned);
     let misplaced_all_in_one = category != "checkpoints"
         && family.as_deref().is_some_and(|f| f.starts_with("ace-step"))
         && crate::model_families::ace_checkpoint_has_companions(&header_path);
@@ -2802,6 +2853,47 @@ mod tests {
             Some("ace-step-1-5-turbo")
         )
         .is_err());
+    }
+
+    #[test]
+    fn ltx_25_native_checkpoint_loads_under_ltx_2_intent() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("diffusion_models");
+        std::fs::create_dir(&dir).unwrap();
+        // Native LTX 2.5 header (AVTransformer config + model_version 2.5), as detected in
+        // model_families::ltx_25_is_told_from_ltx_23_by_architecture_or_model_version_metadata.
+        let mut head = serde_json::json!({"audio_to_video_attn.to_q.weight": {"dtype":"BF16","shape":[1],"data_offsets":[0,2]}});
+        head["__metadata__"] = serde_json::json!({"config": serde_json::json!({"transformer":{"_class_name":"AVTransformer3DModel"}}).to_string(), "model_version":"2.5.0"});
+        let text = serde_json::to_vec(&head).unwrap();
+        let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(text);
+        bytes.extend([0, 0]); // payload exactly covers data_offsets [0, 2]
+        let path = dir.join("ltx-2.5-22b-dev.safetensors");
+        std::fs::write(&path, bytes).unwrap();
+        let roots = [root.path().to_owned()];
+        // Studio emits family ltx-2 (video.intentFamily) for a 2.5 selection.
+        assert!(validate_selected_family(
+            &roots,
+            "diffusionModels",
+            "ltx-2.5-22b-dev.safetensors",
+            Some("ltx-2")
+        )
+        .is_ok());
+        assert!(validate_selected_family(
+            &roots,
+            "diffusionModels",
+            "ltx-2.5-22b-dev.safetensors",
+            Some("ltx-2.5")
+        )
+        .is_ok());
+        assert!(validate_selected_family(
+            &roots,
+            "diffusionModels",
+            "ltx-2.5-22b-dev.safetensors",
+            Some("wan")
+        )
+        .unwrap_err()
+        .contains("MODEL_FAMILY_MISMATCH"));
     }
 
     #[test]

@@ -172,13 +172,13 @@
   {
     "id": "flux3", "multiple": 16, "name": "Flux.3", "forge": "Flux3", "loader": "diffusion", "pipelines": ["t2i", "i2i"],
     "components": {"textEncoders": ["qwen3-vl-4b"], "vaes": ["flux2-vae"]},
-    "clipType": "flux3", "textEncoders": ["qwen3-vl-4b", "qwen3vl-4b", "qwen3_vl_4b"], "vaes": ["flux2-vae", "flux2_vae"],
+    "clipType": "flux3", "textEncoders": ["qwen3-vl-4b", "qwen3vl-4b", "qwen3_vl_4b", "qwen3vl_4b"], "vaes": ["flux2-vae", "flux2_vae"],
     "latent": "EmptyFlux2LatentImage", "sigmaNode": "Flux2Scheduler",
     "architectures": ["flux3", "flux-3"], "bases": ["Flux.3"],
     "model": [["content_mode_blocks.image.0.attn_out.weight", "single_stream_modulations.txt.lin.weight"]],
     "lora": [],
     "defaults": { "width": 1024, "height": 1024, "steps": 15, "cfg": 1, "sampler": "er_sde", "scheduler": "simple" },
-    "defaultsNote": "ComfyUI core declares Flux.3 with the Flux2 latent, a Qwen3-VL-4B text encoder (type flux3) and an internal shift of 1.93586. No core blueprint exists, so the Flux2Scheduler path with the official template's 15 steps at CFG 1 (er_sde) is applied; the graph path itself remains unverified."
+    "defaultsNote": "ComfyUI core declares Flux.3 with the Flux2 latent, a Qwen3-VL-4B text encoder (type flux3) and an internal shift of 1.93586. No core blueprint exists, so the Flux2Scheduler path with the official Comfy-Org FLUX 3 Image Klein template's 15 steps at CFG 1 (er_sde/simple) is applied (image_flux3_klein_t2i.json: UNETLoader flux3-image-klein, CLIPLoader qwen3vl_4b type flux3, flux2-vae, EmptyFlux2LatentImage 1024²). The BFL card gives per-variant values the single family default cannot carry: Klein distilled 16 steps without CFG, Klein Base 50 steps at CFG 4 (bfl.ai/blog/flux-3-image-klein); the graph path itself remains unverified until a real run."
   },
   {
     "id": "sd3", "multiple": 16, "name": "SD3", "forge": "SD3", "loader": "diffusion", "pipelines": ["t2i", "i2i"],
@@ -279,7 +279,7 @@
   {
     "id": "minimax-h3-hyperflow", "temporalLatent": true, "multiple": 32, "name": "MiniMax H3 HyperFlow Flash", "forge": "MiniMax H3", "loader": "diffusion", "pipelines": ["t2v", "i2v", "ref2v"],
     "components": {"textEncoders": ["minimax_h3"], "vaes": ["h3_video_vae_int8", "h3_video_vae", "h3_sol_vae"], "audioVaes": ["h3_audio_vae"]},
-    "clipType": "minimax", "textEncoders": ["minimax_h3"], "vaes": ["h3_video_vae_int8", "h3_video_vae", "h3_sol_vae_int8", "h3_sol_vae"], "audioVaes": ["h3_audio_vae"],
+    "clipType": "minimax", "textEncoderWidth": 5120, "textEncoders": ["minimax_h3"], "vaes": ["h3_video_vae_int8", "h3_video_vae", "h3_sol_vae_int8", "h3_sol_vae"], "audioVaes": ["h3_audio_vae"],
     "vaesNote": "Video INT8 ConvRot first (owner decision 2026-12-07): the Sol decoder leaves faint seams on its 128-px attention-window grid on smooth skin (Comfy-Org/ComfyUI#17429, open; Sol fp16 and int8 show them identically, the video VAE shows none at either precision - measured row-edge at the grid borders 1.62 vs 1.40 on a same-latent round-trip), and horizontal grid lines cross the eyes / the lower-third face. Sol stays the fallback: ~10 s faster per draft, 30-40 s at 2K, a third of the size, slightly softer at draft size. Video INT8 decodes like fp16 (43.6 dB). Earlier measured A/B 2026-12-05 (GXS turbo INT8, 544x704, 124 frames): identical audio, speeds as listed.",
     "componentDownloads": {"vaes": {"entry": "comfy-org-minimax-h3", "files": ["minimax_h3_sol_vae_int8_convrot.safetensors", "minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_video_vae_fp16.safetensors", "minimax_h3_sol_vae_fp16.safetensors"]}, "audioVaes": {"entry": "comfy-org-minimax-h3", "files": ["minimax_h3_audio_vae_fp32.safetensors"]}},
     "ggufLoader": "HyperFlowGGUFLoader", "safetensorsLoader": "HyperFlowLoader", "videoSigmaNode": "HyperFlowSigmas", "fixedSampler": "euler", "stepChoices": [4, 6, 8],
@@ -292,7 +292,7 @@
   {
     "id": "minimax-h3", "temporalLatent": true, "multiple": 32, "name": "MiniMax H3", "forge": "MiniMax H3", "loader": "diffusion", "pipelines": ["i2i", "t2v", "i2v", "v2v", "ref2v"], "imagePrompting": "minimax-h3",
     "components": {"textEncoders": ["minimax_h3"], "vaes": ["h3_video_vae_int8", "h3_video_vae", "h3_sol_vae"], "audioVaes": ["h3_audio_vae"]},
-    "clipType": "minimax", "textEncoders": ["minimax_h3"], "vaes": ["h3_video_vae_int8", "h3_video_vae", "h3_sol_vae_int8", "h3_sol_vae"], "audioVaes": ["h3_audio_vae"],
+    "clipType": "minimax", "textEncoderWidth": 5120, "textEncoders": ["minimax_h3"], "vaes": ["h3_video_vae_int8", "h3_video_vae", "h3_sol_vae_int8", "h3_sol_vae"], "audioVaes": ["h3_audio_vae"],
     "vaesNote": "Video INT8 ConvRot first (owner decision 2026-12-07): the Sol decoder leaves faint seams on its 128-px attention-window grid on smooth skin (Comfy-Org/ComfyUI#17429, open; Sol fp16 and int8 show them identically, the video VAE shows none at either precision - measured row-edge at the grid borders 1.62 vs 1.40 on a same-latent round-trip), and horizontal grid lines cross the eyes / the lower-third face. Sol stays the fallback: ~10 s faster per draft, 30-40 s at 2K, a third of the size, slightly softer at draft size. Video INT8 decodes like fp16 (43.6 dB). Earlier measured A/B 2026-12-05 (GXS turbo INT8, 544x704, 124 frames): identical audio, speeds as listed.",
     "componentDownloads": {"vaes": {"entry": "comfy-org-minimax-h3", "files": ["minimax_h3_sol_vae_int8_convrot.safetensors", "minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_video_vae_fp16.safetensors", "minimax_h3_sol_vae_fp16.safetensors"]}, "audioVaes": {"entry": "comfy-org-minimax-h3", "files": ["minimax_h3_audio_vae_fp32.safetensors"]}},
     "defaults": { "width": 1024, "height": 768, "steps": 30, "cfg": 3, "sampler": "euler", "scheduler": "simple" },
@@ -304,11 +304,28 @@
     "lora": [["token.refiner"], ["blocks.0.adaln.proj"], ["audio.patch.proj"], ["blocks.49.mlp.fc"], ["blocks.49.attn.out.proj"]]
   },
   {
+    "id": "minimax-h3-image", "multiple": 16, "name": "MiniMax H3 Image", "forge": "MiniMax H3 Image", "imagePrompting": "minimax-h3", "loader": "diffusion", "pipelines": ["t2i"],
+    "components": {"textEncoders": ["minimax_h3"], "vaes": ["minimax_h3_image_vae"]},
+    "clipType": "minimax", "textEncoderWidth": 5120, "textEncoders": ["minimax_h3"], "vaes": ["minimax_h3_image_vae", "minimax-h3-image-vae"],
+    "componentDownloads": {"vaes": {"entry": "comfy-org-minimax-h3-image", "files": ["minimax_h3_image_vae_fp16.safetensors"]}, "textEncoders": {"entry": "comfy-org-minimax-h3-image", "files": ["qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"]}},
+    "condNode": { "node": "MiniMaxH3ImageConditioning", "latent": 1 },
+    "negative": "zero",
+    "architectures": ["minimax-h3-image"], "bases": ["MiniMax H3 Image"],
+    "model": [["video.patch.proj"]],
+    "lora": [],
+    "defaults": { "width": 2048, "height": 2048, "steps": 6, "cfg": 1, "sampler": "euler", "scheduler": "simple" },
+    "defaultsNote": "Official Comfy-Org MiniMax-H3-Image templates (image_minimax_h3_image_t2i/edit): UNETLoader minimax_h3_image_pruned, CLIPLoader qwen3vl_32b_minimax_h3 (type minimax), minimax_h3_image_vae, KSampler 6 steps at CFG 1 euler/simple with a ConditioningZeroOut negative; the shipped pruned checkpoint declares pdd_steps 6 in its safetensors metadata (bounded header read 2026-12-09), which backs the 6-step value. Canvas: the core MiniMaxH3ImageConditioning node steps width/height by 16 and builds a 24-channel 1-frame latent at //16, and its own default canvas is 2048² ('tuned for 2048x2048 pixels of area'); the templates default to a 16 MP ResolutionSelector instead, so 2048² is DEAS's conservative start (the template note recommends 4 MP on small GPUs). Detection: core splits image vs video H3 by the ABSENT audio_patch_proj.weight (comfy/model_detection.py); this family's single-key signature video.patch.proj is listed AFTER minimax-h3/minimax-h3-hyperflow, so video checkpoints (both keys) still match the video families first. Prompt Forge dialect: the DEAS writer \"MiniMax H3 Image\" (deas-models.json, base krea2) produces the whole-image description the official card expects; the official PE enhancer (qwen3.8-27B) is not part of this path. Image edit with reference pictures (the node's autogrow images) is a separate open slice."
+  },
+  {
     "id": "ltx-2.5", "multiple": 32, "name": "LTX 2.5", "forge": "LTX 2.3", "loraFamily": "ltx-2", "loader": "diffusion", "pipelines": ["t2v", "i2v", "v2v", "ref2v"],
     "components": {"textEncoders": ["ltx-2.5-gemma-4"], "vaes": ["ltx-2.5-video-vae"], "audioVaes": ["ltx-2.3-audio-vae"]},
     "clipType": "ltxv", "textEncoders": ["gemma4", "gemma-4", "gemma_4"], "vaes": ["ltx25_video", "ltx-2.5_video", "ltx-2.5-video", "ltx_2.5_video"], "audioVaes": ["audio_vae"],
     "defaults": {"width": 1280, "height": 704, "steps": 8, "cfg": 1, "sampler": "euler", "scheduler": "linear_quadratic"},
-    "defaultsNote": "Same 8k+1 frame grid, 32-pixel canvas multiple, 128-channel video latent and audio layout as LTX 2.3 (measured on the 2.5 VAEs and an FP8 transformer, docs/PLAN.md V-19). Gemma 4 text encoder as ONE file with the projection baked in (CLIPLoader type ltxv); steps 8 / CFG 1 are the distilled-merge values used in the V-19 runs and are unverified for the official dev checkpoint. The intent family stays ltx-2: only the encoder loading differs. Its own video VAE (a diffusion decoder) and Gemma 4 encoder are told apart by header; the audio VAE has the same weights as 2.3's (sampled tensor hashes match). LTX 2.3 LoRAs are offered (loraFamily ltx-2) but unverified on 2.5.",
+    "variants": [
+      {"id": "dev", "fileMatch": ["dev"], "defaults": {"steps": 15, "cfg": 3.0, "sampler": "euler_cfg_pp", "scheduler": "linear_quadratic"}, "evidence": "filename", "note": "Official LTX-2.5 full-model row (ltx.io ComfyUI workflow guide, Full Model vs Distilled): 15 first-stage steps, CFG 3.0-3.5. Upstream pairs it with RES4LYF res_2s (a second-order sampler, roughly 30 effective steps) and separate audio/video guiders; DEAS's core BasicScheduler graph cannot express those, so this is the closest core-only equivalent: 15 steps at CFG 3.0 with euler_cfg_pp. Unverified on GPU in DEAS."},
+      {"id": "distilled", "fileMatch": ["distilled"], "defaults": {"steps": 8, "cfg": 1, "sampler": "euler", "scheduler": "linear_quadratic"}, "evidence": "filename", "note": "Official LTX-2.5 distilled row: fixed 8-step schedule, CFG 1 (Lightricks/LTX-2.5 card; the ComfyUI blueprint pairs it with euler_ancestral, but DEAS never uses euler_ancestral — plain euler). DEAS's single-stage graph runs the 8 steps directly; the blueprint's 3-step refinement stage after the 2x latent upscale is not expressed here."}
+    ],
+    "defaultsNote": "Same 8k+1 frame grid, 32-pixel canvas multiple, 128-channel video latent and audio layout as LTX 2.3 (measured on the 2.5 VAEs and an FP8 transformer, docs/PLAN.md V-19). Gemma 4 text encoder as ONE file with the projection baked in (CLIPLoader type ltxv). Dev and distilled checkpoints share the model_version 2.5 header, so they are told apart by filename (variants: dev = 15 steps / CFG 3.0, distilled = 8 steps / CFG 1, per the official LTX-2.5 workflow guide). The intent family stays ltx-2: only the encoder loading differs. Its own video VAE (a diffusion decoder) and Gemma 4 encoder are told apart by header; the audio VAE has the same weights as 2.3's (sampled tensor hashes match). LTX 2.3 LoRAs are offered (loraFamily ltx-2) but unverified on 2.5.",
     "video": {"fps": 24, "seconds": 5, "intentFamily": "ltx-2", "roles": ["first", "last", "both", "reference", "source"], "referenceMedia": ["image"], "mixReferences": true, "lastAlone": true, "maxReferences": 8 },
     "architectures": ["lightricks-ltx-video-2-5", "lightricks-ltx-video-2.5", "meta:avtransformer:model_version=2.5"], "bases": ["LTX 2.5"],
     "model": [],
@@ -415,5 +432,12 @@
     "model": [["model.diffusion.model.llm2vae.weight", "text.encoders.model.embed.tokens.weight"]],
     "lora": [],
     "defaults": {"width": 1024, "height": 1024, "steps": 32, "cfg": 1, "sampler": "dpm_2", "scheduler": "sgm_uniform"}
+  },
+  {
+    "id": "ace-music-flash", "forge": "ACE Music V1 Flash", "name": "ACE Music V1 Flash", "loader": "checkpoint", "pipelines": ["t2m"],
+    "architectures": [], "bases": [],
+    "model": [["model.diffusion.model.embeddings.hk.music.token.pair.proj.weight", "model.diffusion.model.layers.23.refiner.key"]],
+    "lora": [],
+    "note": "Official ComfyUI AIO checkpoint (Comfy-Org int8_convrot): the looped Qwen3.5 LM under text_encoders., the DiT under model.diffusion_model. and the decoder under vae. load through CheckpointLoaderSimple; the core's ACE Music Flash nodes run the song — TextEncodeAceMusicFlash returns conditioning plus the real seconds, optional AceMusicFlashGenerateABC writes score and plan, EmptyAceMusicFlashLatentAudio sizes the latent, KSampler (ab3, 15 steps, CFG 1, simple) and VAEDecodeAudio finish. The official graph has no streaming."
   }
 ]

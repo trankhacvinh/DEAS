@@ -12,7 +12,7 @@ import type { LocalModel } from '../../lib/models';
 import { I18nProvider } from '../../i18n/I18nProvider';
 import { checkRecipePrerequisites } from '../../lib/recipePrerequisites';
 import { scanModels, writeModelFamily } from '../../lib/models';
-import { autoRefine, waitForWorkbenchJob, stopWorkbench, runWorkbenchJob, readCurrentWorkbench, pollWorkbench, uploadMask, uploadInput, prepareH3Video, loadDiagnosticJobOutput, type JobStatus } from '../../lib/jobs';
+import { readH3Session, autoRefine, waitForWorkbenchJob, stopWorkbench, runWorkbenchJob, readCurrentWorkbench, pollWorkbench, uploadMask, uploadInput, prepareH3Video, loadDiagnosticJobOutput, type JobStatus } from '../../lib/jobs';
 
 test.each([false,true])('H3 face analysis is explicit, snapshots source/settings/endpoint before upload and previews its shared queue output (cuts=%s)',async cuts=>{
  const {view,sourceJob}=await faceAnalysisFixture();
@@ -963,6 +963,28 @@ test('TVE post stages are opt-in on video pipelines, badge-marked, and travel as
  expect(vi.mocked(runWorkbenchJob).mock.lastCall![1]).toMatchObject({videoPost:plan.videoPost});
 });
 
+test('a remembered RTX stage on video with a node-less pack rides the intent but blocks the pressed Run (the dockBadges video law)',async()=>{
+ // The tve-rtx card stays `available` on video (its availability is plain isVideo), the checkboxes
+ // disable on the missing node fact, and a REMEMBERED stage still composes into videoPost - but the
+ // missing node name lands in `unavailable` (the run-row dependency list), so the pressed Run is
+ // blocked client-side: no row is ever sent to be refused downstream.
+ localStorage.setItem('deas.pref.studio.run.pipeline','"t2v"');
+ localStorage.setItem('deas.pref.studio.run.tve',JSON.stringify({...defaultTve,denoise:true}));
+ vi.mocked(scanModels).mockResolvedValue([...ltxModels]);
+ vi.mocked(checkRecipePrerequisites).mockResolvedValue(videoEvidence); // the base pack lists no DaSiWa_RTX_UpscalerRefiner
+ const props={endpoint:evidence.baseUrl,roots:{models:'/m'}};
+ const view=render(<I18nProvider><Workbench {...props} planVisible/></I18nProvider>);
+ await waitFor(()=>expect(document.querySelector('[data-plan-intent]')?.textContent).toContain('video-generation'));
+ expect(JSON.parse(document.querySelector('[data-plan-intent]')!.textContent!)).toMatchObject({videoPost:{rtx:{denoise:'Ultra'}}});
+ view.rerender(<I18nProvider><Workbench {...props}/></I18nProvider>);
+ const runBtn=await waitFor(()=>{const b=document.querySelector('[data-run]') as HTMLButtonElement;expect(b).toBeTruthy();return b;});
+ expect(runBtn.disabled).toBe(true);
+ expect(runBtn.title).toContain('DaSiWa_RTX_UpscalerRefiner'); // the block names the missing node, not some other dependency
+ fireEvent.click(runBtn);
+ await act(async()=>{await new Promise(resolve=>setTimeout(resolve,120));});
+ expect(runWorkbenchJob).not.toHaveBeenCalled();
+});
+
 test('Seamless loop is a default-off post stage gated on the audio-aware node and travels as videoPost.loop',async()=>{
  vi.mocked(scanModels).mockResolvedValue([...ltxModels]);
  const allow={...videoEvidence.allowlist,nodes:[...videoEvidence.allowlist.nodes,'FrameInterpolate'],frameInterpolationModels:['rife49.pth','rife_v4.26.safetensors']};
@@ -1408,4 +1430,36 @@ test.each((['1080P','Original'] as const).flatMap(target=>[false,true].map(tuned
  await openHistoryRecord();fireEvent.click(document.querySelector('[data-history-apply]')!);
  expect(JSON.parse(localStorage.getItem('deas.pref.studio.run.regenerate.h3')!)).toMatchObject({enabled:false,lora:'regen.safetensors'});
  expect(JSON.parse(localStorage.getItem('deas.pref.studio.run.latent.h3')!)).toMatchObject({enabled:true,model:'up.safetensors',scale:2});
+});
+
+test('Refine a saved clip submits only the finish on the saved draft and leaves plan, prompt and switches alone',async()=>{
+ vi.mocked(scanModels).mockResolvedValue(h3VideoFiles());
+ const d3='minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors',d2='minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors',lora='H3/open_h3_regenerate_2k_h3.safetensors';
+ const allow=(nodes:string[])=>({...videoEvidence,allowlist:{...videoEvidence.allowlist,nodes:[...videoEvidence.allowlist.nodes,'DEAS_VideoPostprocessGate','DaSiWaH3TiledUpscale','DaSiWaH3HiResRegenerate','DEAS_H3StreamVideoSave',...nodes],h3LatentUpscaleModels:[d2,d3],h3RegenerateTuning:true,h3RegenerateStart:true,loras:[lora]}});
+ vi.mocked(checkRecipePrerequisites).mockResolvedValue(allow([]));
+ vi.mocked(readH3Session).mockResolvedValue({latestId:'take1',clips:[{clipId:'take1',parent:null,frames:124,completed:1,export:null,width:1152,height:672,prompt:'Anna runs'}]});
+ vi.mocked(runWorkbenchJob).mockImplementation(async(base,intent)=>({...heldJob('refined','running',base),intent}) as never);
+ localStorage.setItem('deas.pref.studio.run.pipeline','"t2v"');
+ const mine={enabled:false,session:'film',outputMode:'full',steps:[{id:'a',seconds:5,action:'mine'}]};
+ localStorage.setItem('deas.pref.studio.run.continuity',JSON.stringify(mine));
+ render(<I18nProvider><Workbench endpoint={evidence.baseUrl} roots={{models:'/m'}}/></I18nProvider>);
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Run'})).toHaveProperty('disabled',false));
+ const open=async()=>{fireEvent.click(document.querySelector('[data-continuity-open]')!);fireEvent.click(document.querySelector('[data-cont-refine-open]')!);await waitFor(()=>expect(document.querySelector('[data-cont-refine-clip] option[value="take1"]')).toBeTruthy());fireEvent.change(document.querySelector('[data-cont-refine-clip]')!,{target:{value:'take1'}});};
+ await open();
+ // A backend from before this feature says what to do instead of failing.
+ expect(document.querySelector('[data-cont-refine-problem]')?.textContent).toContain('Restart the backend');
+ fireEvent.click(within(document.querySelector('.continuity-overlay') as HTMLElement).getByRole('button',{name:'Close'}));
+ vi.mocked(checkRecipePrerequisites).mockResolvedValue(allow(['DEAS_H3ClipLoad']));
+ fireEvent.click(screen.getByRole('tab',{name:'Options'}));
+ await act(async()=>{await new Promise(resolve=>setTimeout(resolve,30));});
+ await open();
+ await waitFor(()=>expect(document.querySelector('[data-cont-refine-run]')).toHaveProperty('disabled',false));
+ expect(document.querySelector('[data-cont-refine-finish]')?.textContent).toContain('2560 × 1440');
+ await act(async()=>{fireEvent.click(document.querySelector('[data-cont-refine-run]')!);});
+ await waitFor(()=>expect(runWorkbenchJob).toHaveBeenCalledTimes(1));
+ const intent=vi.mocked(runWorkbenchJob).mock.calls[0][1] as unknown as Record<string,any>;
+ expect(intent).toMatchObject({recipeId:'h3-clip-refine',version:1,family:'minimax-h3',session:'film',clipId:'take1',width:1152,height:672,frames:124,prompt:'Anna runs',latentUpscale:{model:d3,regenerate:{lora,target:'2K',start:0.6}}});
+ expect(Object.keys(intent).filter(k=>!['recipeId','version','family','model','textEncoder','vae','audioVae','session','clipId','width','height','frames','prompt','seed','steps','sampler','scheduler','shiftVideo','shiftAudio','latentUpscale','loras','options','outputPrefix','output'].includes(k))).toEqual([]);
+ expect(JSON.parse(localStorage.getItem('deas.pref.studio.run.continuity')!)).toEqual(mine);
+ expect(localStorage.getItem('deas.pref.studio.run.regenerate.h3')??'').not.toContain('"enabled":true');
 });

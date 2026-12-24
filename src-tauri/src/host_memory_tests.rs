@@ -131,7 +131,7 @@ fn non_streaming_path_estimates_both_pixel_batches() {
     // 362 frames at 736x928 = 2.763 GiB and at 1440x1824 = 10.626 GiB (float32 RGB), the exact
     // numbers recorded for the reported job.
     let expected = 362u64 * 12 * (736 * 928 + 1440 * 1824);
-    let estimate = pixel_batches(&incident_intent(false));
+    let estimate = pixel_batches(&incident_intent(false), true);
     assert_eq!(estimate, expected);
     assert!(
         (gib(estimate) - 13.39).abs() < 0.02,
@@ -145,13 +145,16 @@ fn relay_vsr_adds_its_scaled_output_batch_after_any_latent_upscale() {
     // H3 768x1344, 241 frames, RelayVSR x2: the decode output is 1536x2688 float32 RGB (~11.1 GiB).
     let plain = json!({"recipeId":"video-generation","frames":241,"width":768,"height":1344,
         "videoPost":{"relayVsr":{"scale":2,"model":"m.safetensors","vae":"v.safetensors"}}});
-    assert_eq!(pixel_batches(&plain), 241 * 12 * (768 * 1344 + 1536 * 2688));
+    assert_eq!(
+        pixel_batches(&plain, true),
+        241 * 12 * (768 * 1344 + 1536 * 2688)
+    );
     // After the incident's latent upscale the x4 output scales the upscaled batch.
     let mut upscaled = incident_intent(false);
     upscaled["videoPost"] =
         json!({"relayVsr":{"scale":4,"model":"m.safetensors","vae":"v.safetensors"}});
     assert_eq!(
-        pixel_batches(&upscaled),
+        pixel_batches(&upscaled, true),
         362 * 12 * (736 * 928 + 1440 * 1824 + 1440 * 4 * 1824 * 4)
     );
 }
@@ -159,7 +162,7 @@ fn relay_vsr_adds_its_scaled_output_batch_after_any_latent_upscale() {
 #[test]
 fn streaming_decode_removes_the_pixel_buffers_from_the_estimate() {
     let stream = incident_intent(true);
-    assert!(bounded_path(&stream));
+    assert!(crate::jobs_video::stream_decode(&stream));
     let root = tempfile::tempdir().unwrap();
     let estimate = footprint(&incident_graph(), &stream, &[root.path().into()]);
     assert_eq!(
@@ -168,7 +171,7 @@ fn streaming_decode_removes_the_pixel_buffers_from_the_estimate() {
     );
     assert!(estimate.bounded_decode);
     let plan = incident_intent(false);
-    assert!(!bounded_path(&plan));
+    assert!(!crate::jobs_video::stream_decode(&plan));
     assert!(footprint(&incident_graph(), &plan, &[root.path().into()]).pixel_bytes > 0);
 }
 
@@ -415,4 +418,175 @@ fn model_names_resolve_with_and_without_their_subfolder() {
         line.contains("not found in the model folders and not counted"),
         "{line}"
     );
+}
+
+/// P-02a automatic activation (owner decision 2026-12-15): the reported incident case is the
+/// boundary — the full-path demand (~55.9 GiB: 42.5 GiB of model files + 13.4 GiB of full-frame
+/// decode buffers) against 48 GiB available activates the bounded path; the measured 60 GiB
+/// reference host keeps the full path. The trigger is the literal pressure point, not the
+/// admission margin: need == available keeps, need > available activates.
+#[test]
+fn auto_bounded_activates_only_under_literal_memory_pressure() {
+    let root = tempfile::tempdir().unwrap();
+    for &(_, path, size) in &INCIDENT_MODELS {
+        sparse(root.path(), path, size);
+    }
+    let roots = [root.path().to_path_buf()];
+    let graph = incident_graph();
+    let intent = incident_intent(false);
+    let message = auto_bounded(&graph, &intent, &roots, headroom(48.0))
+        .expect("the reported case must not fit: the bounded path activates");
+    assert!(message.starts_with("HOST_MEMORY:"), "{message}");
+    assert!(
+        message.contains("bounded streaming decode activates"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Stream H3 decode/export control stays"),
+        "{message}"
+    );
+    // The measured reference host (60 GiB available) keeps the full path.
+    assert!(auto_bounded(&graph, &intent, &roots, headroom(60.0)).is_none());
+    // The boundary itself: need exactly at available keeps, one byte over activates.
+    let need = footprint(&graph, &intent, &roots).total_bytes();
+    assert!(
+        need > (48.0 * GIB_F) as u64,
+        "the fixture must be the pressure case"
+    );
+    let at = Headroom {
+        available_bytes: need,
+        total_bytes: (64.0 * GIB_F) as u64,
+        swap_free_bytes: 0,
+        swap_total_bytes: 0,
+    };
+    assert!(auto_bounded(&graph, &intent, &roots, Some(at)).is_none());
+    let over = Headroom {
+        available_bytes: need - 1,
+        ..at
+    };
+    assert!(auto_bounded(&graph, &intent, &roots, Some(over)).is_some());
+}
+
+/// The explicit control owns the path, the candidate rules bound the automatic path, and an
+/// unreadable headroom never invents a switch.
+#[test]
+fn auto_bounded_respects_the_explicit_control_and_the_candidate_rules() {
+    let root = tempfile::tempdir().unwrap();
+    for &(_, path, size) in &INCIDENT_MODELS {
+        sparse(root.path(), path, size);
+    }
+    let roots = [root.path().to_path_buf()];
+    let graph = incident_graph();
+    let available = headroom(1.0); // extreme pressure: every legal case below would fire
+                                   // The explicit switch owns the path: automatic activation never second-guesses it.
+    assert!(auto_bounded(&graph, &incident_intent(true), &roots, available).is_none());
+    // Outside the bounded path's rules (segment export): the full path stays and admission
+    // keeps wording its advice as before.
+    let mut segment = incident_intent(false);
+    segment["h3"]["continuity"]["outputMode"] = json!("segment");
+    assert!(auto_bounded(&graph, &segment, &roots, available).is_none());
+    // No headroom readable (unreadable memory): never invent a switch.
+    assert!(auto_bounded(&graph, &incident_intent(false), &roots, None).is_none());
+}
+
+/// P-02b2: LTX rides the same policy - every full-timeline row is a candidate (no latent
+/// upscale required), segment export is not, and the Logs line names the family's control.
+#[test]
+fn auto_bounded_covers_ltx_full_timeline_rows() {
+    let root = tempfile::tempdir().unwrap(); // no model files: the pixel batch alone must fire
+    let roots = [root.path().to_path_buf()];
+    let ltx_intent = json!({
+        "recipeId": "video-generation", "family": "ltx-2", "version": 1.0,
+        "frames": 362, "frameRate": 24, "width": 736, "height": 928,
+        "output": {"container": "MP4"}
+    });
+    let message = auto_bounded(&json!({}), &ltx_intent, &roots, headroom(0.5))
+        .expect("the pixel batch alone exceeds the available RAM: the bounded path activates");
+    assert!(
+        message.contains("Stream LTX decode/export control stays"),
+        "{message}"
+    );
+    // Segment export stays on the full path: the pack's crop/audio wiring owns those rows.
+    let mut segment = ltx_intent.clone();
+    segment["ltx"] = json!({"continuity": {"outputMode": "segment"}});
+    assert!(auto_bounded(&json!({}), &segment, &roots, headroom(0.5)).is_none());
+}
+
+/// P-02c2: Wan rides the same policy - every full-timeline row is a candidate (wan has no latent
+/// upscale and no continuity), and the Logs line names the family's control.
+#[test]
+fn auto_bounded_covers_wan_full_timeline_rows() {
+    let root = tempfile::tempdir().unwrap(); // no model files: the pixel batch alone must fire
+    let roots = [root.path().to_path_buf()];
+    let wan_intent = json!({
+        "recipeId": "video-generation", "family": "wan", "version": 1.0,
+        "frames": 362, "frameRate": 24, "width": 736, "height": 928,
+        "output": {"container": "MP4"}
+    });
+    let message = auto_bounded(&json!({}), &wan_intent, &roots, headroom(0.5))
+        .expect("the pixel batch alone exceeds the available RAM: the bounded path activates");
+    assert!(
+        message.contains("Stream Wan decode/export control stays"),
+        "{message}"
+    );
+    // A whole-clip chain (RTX) keeps wan on the full path; a streamable one (P-02d) rides the
+    // policy with the streamed post-processing output.
+    let mut posted = wan_intent.clone();
+    posted["videoPost"] = json!({"rtx":{"denoise":"High"}});
+    assert!(auto_bounded(&json!({}), &posted, &roots, headroom(0.5)).is_none());
+    posted["videoPost"] = json!({"upscaleModel":"2x.safetensors"});
+    let message = auto_bounded(&json!({}), &posted, &roots, headroom(0.5)).unwrap();
+    assert!(
+        message.contains("streamed post-processing output (P-02d)"),
+        "{message}"
+    );
+}
+
+/// P-02d: the incident of 2026-12-16 (H3 + RelayVSR x2 at 1216x704x192): the whole-clip estimate
+/// counts RelayVSR's float output batch; the streamed chain keeps only the house decode.
+#[test]
+fn streamed_post_chain_drops_only_the_processed_batch_from_the_estimate() {
+    let root = tempfile::tempdir().unwrap();
+    let roots = [root.path().to_path_buf()];
+    let mut intent = json!({
+        "recipeId": "video-generation", "family": "minimax-h3", "version": 1.0,
+        "frames": 192, "frameRate": 24, "width": 1216, "height": 704,
+        "output": {"container": "MP4"},
+        "videoPost": {"relayVsr": {"scale": 2, "model": "r.safetensors", "vae": "f.safetensors"}}
+    });
+    let decode: u64 = 192 * 1216 * 704 * 12;
+    let processed: u64 = 192 * 2432 * 1408 * 12;
+    assert_eq!(
+        footprint(&json!({}), &intent, &roots).pixel_bytes,
+        decode + processed
+    );
+    let message = auto_bounded(&json!({}), &intent, &roots, headroom(2.0))
+        .expect("7.9 GiB of RelayVSR output does not fit in 2 GiB");
+    assert!(
+        message.contains("streamed post-processing output (P-02d)"),
+        "{message}"
+    );
+    intent["streamDecode"] = json!(true);
+    let streamed = footprint(&json!({}), &intent, &roots);
+    assert_eq!(
+        streamed.pixel_bytes, decode,
+        "the decode stays, the processed batch is streamed"
+    );
+    assert!(streamed.bounded_decode);
+    // The explicit control owns the path: no second activation.
+    assert!(auto_bounded(&json!({}), &intent, &roots, headroom(0.1)).is_none());
+}
+
+/// Never invent a switch when nothing resolved; a pixel batch alone is still a real demand the
+/// bounded path removes.
+#[test]
+fn auto_bounded_never_fires_when_nothing_resolved() {
+    let root = tempfile::tempdir().unwrap(); // no model files under it
+    let roots = [root.path().to_path_buf()];
+    let mut intent = incident_intent(false);
+    intent["frames"] = json!(0); // no pixel batch either
+    assert!(auto_bounded(&json!({}), &intent, &roots, headroom(0.5)).is_none());
+    // Models unresolved but the intent's pixel batch exceeds what is available: the bounded
+    // path is exactly what removes those buffers, so it activates.
+    assert!(auto_bounded(&json!({}), &incident_intent(false), &roots, headroom(0.5)).is_some());
 }

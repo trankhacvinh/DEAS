@@ -8,6 +8,9 @@ const FILE: &str = "deas-llm.json";
 const MAX_RESPONSE: usize = 1024 * 1024;
 const MAX_INPUT: usize = 128 * 1024;
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(120);
+/// A server on this machine (Ollama or an OpenAI-compatible app on loopback) shares the GPU with ComfyUI and may
+/// spill a large model onto the CPU: a 32B model partly on the CPU needed over 180 s for one Movie Maker outline.
+const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(300);
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(180);
 static RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
@@ -35,6 +38,23 @@ impl Default for LlmConfig {
             base_url: "http://127.0.0.1:11434".into(),
             api_key: String::new(),
         }
+    }
+}
+/// Time allowed for one completion from the configured server: longer when it runs on this machine.
+fn server_timeout(config: &LlmConfig) -> Duration {
+    let on_this_machine = endpoint(config, "").is_ok_and(|url| {
+        let host = url.host_str().unwrap_or_default();
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    if on_this_machine {
+        LOOPBACK_TIMEOUT
+    } else {
+        REMOTE_TIMEOUT
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -729,7 +749,12 @@ fn owned_environment(root: &Path) -> Result<(), String> {
     }
     crate::backend::Approved::capture(&plan)?.validate()
 }
-async fn run_worker(root: &Path, input: Vec<u8>, timeout: Duration) -> Result<String, String> {
+async fn run_worker(
+    root: &Path,
+    model: &str,
+    input: Vec<u8>,
+    timeout: Duration,
+) -> Result<String, String> {
     let mut command = tokio::process::Command::new(root.join(crate::install::VENV_PYTHON));
     command
         .args(["-I", "-c", include_str!("llm_worker.py")])
@@ -764,14 +789,27 @@ async fn run_worker(root: &Path, input: Vec<u8>, timeout: Duration) -> Result<St
                 .await
                 .map_err(|_| "Cannot wait for local LLM worker".to_string())
         };
-        let (_, stdout, _, status) = tokio::try_join!(
+        let (_, stdout, stderr, status) = tokio::try_join!(
             send,
             bounded_read(stdout, MAX_RESPONSE),
             bounded_read(stderr, 256 * 1024),
             wait
         )?;
         if !status.success() {
-            return Err("Local LLM failed; verify llama-cpp-python, GGUF compatibility and available memory/context".into());
+            // The worker's only stderr line names the Python error type, never its message.
+            let stderr = String::from_utf8_lossy(&stderr);
+            let kind = stderr
+                .lines()
+                .rev()
+                .find_map(|line| line.strip_prefix("Local LLM worker failed: "));
+            log_local_failure(local_failure_line(
+                model,
+                "generate",
+                None,
+                kind,
+                Some(&exit_text(status)),
+            ));
+            return Err(LOCAL_FAILED.into());
         }
         let value: Value =
             serde_json::from_slice(&stdout).map_err(|_| "Invalid local LLM response")?;
@@ -782,7 +820,10 @@ async fn run_worker(root: &Path, input: Vec<u8>, timeout: Duration) -> Result<St
     };
     let result = tokio::time::timeout(timeout, work)
         .await
-        .unwrap_or_else(|_| Err(LOCAL_TIMED_OUT.into()));
+        .unwrap_or_else(|_| {
+            log_local_failure(local_failure_line(model, "timeout", None, None, None));
+            Err(LOCAL_TIMED_OUT.into())
+        });
     if result.is_err() {
         let _ = child.kill().await;
         let _ = child.wait().await;
@@ -795,36 +836,122 @@ async fn local(root: &Path, request: &LlmRequest) -> Result<String, String> {
     owned_environment(root)?;
     let input = serde_json::to_vec(&json!({"modelPath":path,"request":request}))
         .map_err(|_| "Cannot encode local LLM request")?;
-    run_worker(root, input, LOCAL_TIMEOUT).await
+    run_worker(root, &request.model.id, input, LOCAL_TIMEOUT).await
 }
 
 const LOCAL_FAILED: &str =
     "Local LLM failed; verify llama-cpp-python, GGUF compatibility and available memory/context";
 
+/// One log line for a failed local GGUF run. Privacy: only the model's file name, the step,
+/// the worker's error code and the Python error type are logged, never an error message (a
+/// tokenizer or model error can quote the user's prompt).
+pub(crate) fn local_failure_line(
+    model: &str,
+    stage: &str,
+    code: Option<&str>,
+    kind: Option<&str>,
+    exit: Option<&str>,
+) -> String {
+    let safe = |value: &str| {
+        value
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ' | '+'))
+            .take(96)
+            .collect::<String>()
+    };
+    let name = model.rsplit(['/', '\\']).next().unwrap_or(model);
+    let mut line = format!(
+        "ERROR: Local LLM worker failed: model={} stage={}",
+        safe(name),
+        safe(stage)
+    );
+    for (key, value) in [("error", code), ("type", kind), ("exit", exit)] {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            line.push_str(&format!(" {key}={}", safe(value)));
+        }
+    }
+    line
+}
+
+/// Exit status as logged: Windows crash codes (negative i32) in hex, e.g. 0xc0000005.
+fn exit_text(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) if code < 0 => format!("0x{:x}", code as u32),
+        Some(code) => code.to_string(),
+        None => "signal".into(),
+    }
+}
+
+fn log_local_failure(line: String) {
+    crate::logs::push(crate::logs::Source::Deas, &line);
+}
+
 struct LocalWorker {
     model: String,
     _permit: tokio::sync::SemaphorePermit<'static>,
     // kill_on_drop: losing the worker, however that happens, frees the model.
-    _child: tokio::process::Child,
+    child: tokio::process::Child,
+    /// The first exchange loads the model; later ones answer rounds (names the failed step).
+    opened: bool,
     stdin: tokio::process::ChildStdin,
     stdout: tokio::io::BufReader<tokio::process::ChildStdout>,
 }
 impl LocalWorker {
+    fn stage(&self) -> &'static str {
+        if self.opened {
+            "round"
+        } else {
+            "load"
+        }
+    }
+
+    /// The worker gave no usable reply: log how the process ended (its exit code, or that it
+    /// is still running) and answer the generic failure.
+    async fn died(&mut self) -> String {
+        let exit = tokio::time::timeout(Duration::from_secs(2), self.child.wait())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(exit_text);
+        log_local_failure(local_failure_line(
+            &self.model,
+            self.stage(),
+            Some(if exit.is_some() { "exited" } else { "no_reply" }),
+            None,
+            exit.as_deref(),
+        ));
+        LOCAL_FAILED.to_string()
+    }
+
     async fn exchange(&mut self, request: &Value) -> Result<Value, String> {
         let mut line =
             serde_json::to_vec(request).map_err(|_| "Cannot encode local LLM request")?;
         line.push(b'\n');
-        self.stdin
-            .write_all(&line)
-            .await
-            .map_err(|_| LOCAL_FAILED.to_string())?;
+        if self.stdin.write_all(&line).await.is_err() {
+            return Err(self.died().await);
+        }
         let mut reply = Vec::new();
-        (&mut self.stdout)
+        let read = (&mut self.stdout)
             .take(MAX_RESPONSE as u64 * 4)
             .read_until(b'\n', &mut reply)
-            .await
-            .map_err(|_| LOCAL_FAILED.to_string())?;
-        let value: Value = serde_json::from_slice(&reply).map_err(|_| LOCAL_FAILED.to_string())?;
+            .await;
+        let Some(value) = read
+            .ok()
+            .and_then(|_| serde_json::from_slice::<Value>(&reply).ok())
+        else {
+            return Err(self.died().await);
+        };
+        if let Some(code) = value["error"].as_str() {
+            log_local_failure(local_failure_line(
+                &self.model,
+                self.stage(),
+                Some(code),
+                value["kind"].as_str(),
+                None,
+            ));
+        } else {
+            self.opened = true;
+        }
         match value["error"].as_str() {
             Some("context") => Err("This write is too long for the context the local model loaded with. Free GPU memory by stopping the backend, lower Detail, or pick a server under Backend → LLM.".into()),
             Some("memory") => Err("Not enough free GPU memory for this local model. Close other apps using the GPU, stop the backend, or pick a smaller GGUF.".into()),
@@ -886,7 +1013,8 @@ impl LocalRunner {
         let mut worker = LocalWorker {
             model: model.to_string(),
             _permit: permit,
-            _child: child,
+            child,
+            opened: false,
             stdin,
             stdout: tokio::io::BufReader::new(stdout),
         };
@@ -918,7 +1046,10 @@ impl LocalRunner {
         };
         let result = tokio::time::timeout(timeout, work)
             .await
-            .unwrap_or_else(|_| Err(LOCAL_TIMED_OUT.into()));
+            .unwrap_or_else(|_| {
+                log_local_failure(local_failure_line(model, "timeout", None, None, None));
+                Err(LOCAL_TIMED_OUT.into())
+            });
         if result.is_err() {
             *slot = None;
         }
@@ -951,7 +1082,7 @@ pub async fn generate(
         if !models.iter().any(|m| m.id == request.model.id) {
             return Err("Selected remote LLM model is no longer available".into());
         }
-        remote(config, request, REMOTE_TIMEOUT).await?
+        remote(config, request, server_timeout(config)).await?
     };
     Ok(LlmResult {
         text,

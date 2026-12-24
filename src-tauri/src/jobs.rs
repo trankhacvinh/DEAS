@@ -33,6 +33,9 @@ pub(crate) mod preview;
 #[path = "jobs_refmod.rs"]
 pub(crate) mod refmod;
 pub(crate) use refmod::with_idle_media_edit;
+#[path = "jobs_dial_make.rs"]
+pub mod dial_make;
+pub use dial_make::{native_dial_make_models, native_dial_make_status, native_dial_make_submit};
 #[path = "jobs_stages.rs"]
 mod stages;
 #[path = "jobs_stop.rs"]
@@ -372,6 +375,57 @@ impl LocalModels {
                 )?;
             }
             self.validate_relay_vsr()?;
+            self.validate_ltx_text_projection()?;
+            self.validate_text_encoder_width()?;
+        }
+        Ok(())
+    }
+
+    /// The selected text encoder must produce the feature width the family's DiT projects
+    /// (`textEncoderWidth`), even when the user overrode automatic component matching: a
+    /// 4096-wide encoder (Qwen3.5-9B, Qwen3-VL-8B, UMT5) under MiniMax H3 (5120) loads fine and
+    /// only fails at sampling with `mat1 and mat2 shapes cannot be multiplied (…x4096 and 5120x5376)`.
+    fn validate_text_encoder_width(&self) -> Result<(), String> {
+        let (family, name) = match self.context["diffusion"]["family"].as_str() {
+            Some(family) => (
+                Some(family),
+                self.context["diffusion"]["textEncoder"].as_str(),
+            ),
+            None => (
+                self.context["family"].as_str(),
+                self.context["textEncoder"].as_str(),
+            ),
+        };
+        let (Some(family), Some(name)) = (family, name) else {
+            return Ok(());
+        };
+        let Some(required) = crate::model_families::required_text_encoder_width(family) else {
+            return Ok(());
+        };
+        match crate::downloads::models::text_encoder_width_selected(&self.roots, name) {
+            Some(width) if width != required => Err(format!(
+                "MODEL_COMPONENT_MISMATCH: {name}: this text encoder outputs {width}-wide features, {family} needs {required} (header check); pick the family's own text encoder in Model files → Text encoder"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The LTX text-projection slot must hold projection weights even when the user overrode
+    /// automatic component matching: a plain text encoder there loads an empty projection and
+    /// ComfyUI fails at text encode with `'NoneType' object has no attribute 'device'`.
+    fn validate_ltx_text_projection(&self) -> Result<(), String> {
+        let family = self.context["diffusion"]["family"]
+            .as_str()
+            .or_else(|| self.context["family"].as_str());
+        if family != Some("ltx-2") {
+            return Ok(());
+        }
+        let Some(name) = self.context["ltx"]["textProjection"].as_str() else {
+            return Ok(());
+        };
+        if crate::downloads::models::ltx_text_projection_selected(&self.roots, name) == Some(false)
+        {
+            return Err(format!("MODEL_COMPONENT_MISMATCH: {name}: not an LTX text projection (no text_embedding_projection weights, header check); pick a text projection file in the Text projection slot"));
         }
         Ok(())
     }
@@ -629,8 +683,145 @@ async fn get(client: &reqwest::Client, base: &reqwest::Url, path: &str) -> Resul
     Ok(value)
 }
 
+/* ---------------- in-app VRAM free (owner toggle: freeOnRenderComplete) ----------------
+
+The owner-requested toggle's in-app arm: free the owned backend after a STUDIO render
+completes, not only at API queue end (`freeOnQueueEnd` lives in the cycle's door-driven
+path; in-app renders never reach it). The wire is the cycle free leg's own — POST
+`/free` with `{"unload_models": true, "free_memory": true}`, ack HTTP 200 + empty body
+(resources.rs: the endpoint only ACKNOWLEDGES; the backend's idle worker does the
+actual reset later, so a free that lands while other backend work is queued is safe
+by backend design). The posture is the cycle's opposite, though: this arm is
+fire-and-forget — a miss is one honest log line, never a retry, never a fault, never
+a block on the job's completion path. The word itself ships OFF and lives in the
+operator guard file; this module has no app-data access, so the settings bridge
+mirrors the file's word into the process-wide flag below at every landed guard write,
+and `agent_api::init_free_on_render` mirrors it at boot. */
+
+/// The process-wide runtime word of the `freeOnRenderComplete` guard toggle.
+/// `false` is the shipped posture: nothing frees until the operator flips it on.
+pub(crate) static FREE_ON_RENDER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The in-app completion hook: called at EVERY `job.state = "succeeded"` site so
+/// every in-app completion path frees, each render's own base (the backend the job
+/// ran on) included. Synchronous and silent while the word is off.
+fn maybe_free_after_render(base: &reqwest::Url) {
+    if !FREE_ON_RENDER.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    // The card-owner law (E14, resources.rs): while an agent-API cycle owns the
+    // card, the cycle's own end legs free it — an in-app free here would race the
+    // handoff and could violate an operator's `freeOnQueueEnd: false`. One honest
+    // line, then silence: the cycle's legs are the card's authority right now.
+    if crate::resources::fence_held() {
+        crate::logs::push(
+            crate::logs::Source::Deas,
+            "INFO: free-after-render skipped: an agent-API cycle owns the card; the cycle's own end legs free it",
+        );
+        return;
+    }
+    // Fire-and-forget: the render is DONE, so the free may never block or fail the
+    // completion path. The word is checked ONCE here — a spawned task that
+    // re-checked it could see a concurrent settings write flip it mid-flight. And
+    // `try_current` keeps the never-panic law structural: with no tokio runtime
+    // there is nothing to spawn on, and the line says so instead of panicking.
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let base = base.clone();
+            handle.spawn(async move {
+                if let Err(problem) = free_render_backend(base).await {
+                    crate::logs::push(
+                        crate::logs::Source::Deas,
+                        &format!("INFO: free-after-render: {problem}"),
+                    );
+                }
+            });
+        }
+        Err(_) => crate::logs::push(
+            crate::logs::Source::Deas,
+            "INFO: free-after-render skipped: no async runtime to run it on",
+        ),
+    }
+}
+
+/// One fire-and-forget free attempt on the cycle free leg's exact wire. The
+/// dedicated shape exists because [`request`] parses the answer as JSON and the
+/// stock ack is an EMPTY body: this arm rides [`client`] and checks the status and
+/// emptiness itself, mirroring the cycle door's ack law (`cycle.rs` `free`).
+pub(crate) async fn free_render_backend(base: reqwest::Url) -> Result<(), String> {
+    let client = client()?;
+    let url = base
+        .join("free")
+        .map_err(|_| "Invalid native job endpoint".to_owned())?;
+    let response = client
+        .post(url)
+        .json(&json!({ "unload_models": true, "free_memory": true }))
+        .send()
+        .await
+        .map_err(|_| "free request failed".to_owned())?;
+    let status = response.status();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| "free answer unreadable".to_owned())?;
+    if status != reqwest::StatusCode::OK || !bytes.is_empty() {
+        return Err(format!(
+            "backend did not acknowledge the release (status {status}, {} body bytes)",
+            bytes.len()
+        ));
+    }
+    Ok(())
+}
+
+/* -------- test gate for the process-wide free seam (the FENCE_TEST_GATE idiom) -------- */
+
+/// `FREE_ON_RENDER` is one static per test binary, so every test that flips it —
+/// the settings-bridge seam test and the free-after-render tests — races every other
+/// such test under cargo's default multi-threaded runner, exactly like
+/// [`crate::resources::FENCE_TEST_GATE`] does for the cycle fence. The serialized
+/// gate is the house answer: take the ticket for the whole flip-test-release span.
+/// The lock payload is a unit and the atomic carries nothing worth halting a binary
+/// over, so a poisoned lock carries nothing worth a stop either: take the inner
+/// value and let the run continue.
+#[cfg(test)]
+pub(crate) static FREE_ON_RENDER_TEST_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The ticket [`free_on_render_test_gate`] hands out; it holds the gate for the
+/// caller's whole span and drops it with the ticket.
+#[cfg(test)]
+pub(crate) struct FreeOnRenderTicket(Option<std::sync::MutexGuard<'static, ()>>);
+
+#[cfg(test)]
+impl Drop for FreeOnRenderTicket {
+    fn drop(&mut self) {
+        let _ = self.0.take();
+    }
+}
+
+/// Takes [`FREE_ON_RENDER_TEST_GATE`], poison-tolerant. Bind the returned ticket
+/// for the whole flag-touching span: `let _gate = free_on_render_test_gate();`.
+#[cfg(test)]
+pub(crate) fn free_on_render_test_gate() -> FreeOnRenderTicket {
+    FreeOnRenderTicket(Some(
+        FREE_ON_RENDER_TEST_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    ))
+}
+
 /// Protocol sanity bound on a LoRA list, not a product limit: every model chains as many LoRAs as the user selects.
 pub(crate) const MAX_RUN_LORAS: usize = 1024;
+/// PR13 stage 1: the closed cap on one row's `regions` entries (the row grammar's 1..8 law).
+pub(crate) const MAX_REGIONS: usize = 8;
+/// PR13 stage 2 leg B: the MEASURED invoke weight cap. The invoke arm rides the LLM
+/// adapter's output scaling (t5xxl_weights); above it the scaled region conditioning
+/// pushes the model's fp16 activations past the overflow ceiling mid-denoise — NaN
+/// enters the residual stream, propagates, and the VAE decodes BLACK (measured: 2.5
+/// black at step 2, 3.0 black at two seeds; 1.0/1.5/2.0 clean at BOTH 512x512/8 steps
+/// and the 1536x1024/30-step house canvas). The stock style has no such limit
+/// (output-blend semantics, measured fine at 3.0; the 0..=10 range law stands).
+pub(crate) const INVOKE_WEIGHT_CAP: f64 = 2.0;
 pub(crate) const ANIMA_LORA_NODE: &str = "DEAS_AnimaLoraLoader";
 
 /// Does this row engage the Director-based H3 still arm? ONE predicate for the whole box — the compiler,
@@ -775,6 +966,194 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
             "Invalid inputLayers: 1-4 {image, x, y, width, height} on an inputImage".into(),
         );
     }
+    // PR13 stage 1 — REGIONAL PROMPTING: `regions` applies up to 8 per-region prompts inside
+    // masks/areas of the SAME image. The global positivePrompt owns the BACKGROUND only and the
+    // negativePrompt stays image-wide (the design §5(b) background-vs-whole-frame law). The row
+    // grammar is closed: each entry carries EXACTLY one locator (`mask` placement OR `area`
+    // rectangle), a non-empty `prompt`, and the optional `weight` (0..=10, the stock nodes'
+    // strength) and `order` (integer >= 0, a DEAS-defined tie-break — stock ComfyUI and Invoke
+    // carry no order field, so this compiler defines the semantics: entries apply in ascending
+    // `order`, stable on ties in row order). NaN guard: an empty array refuses by the 1..8 law,
+    // and the compile can never fully block a row — the base entry covers the whole image and
+    // each region is an ADDITIONAL conditioning entry joined by ConditioningCombine (the stock
+    // sampler weighs every entry per pixel: at strength s a region blends with the base as
+    // (base·1 + region·s)/(1+s), 50/50 at s=1; where no region covers, base only), so no
+    // attention row is ever empty.
+    let regions = object.get("regions");
+    if regions.is_some_and(|r| r.as_array().is_none()) {
+        return Err("Invalid regions: expected an array of 1..8 entries".into());
+    }
+    if let Some(entries) = regions.and_then(Value::as_array) {
+        if entries.is_empty() || entries.len() > MAX_REGIONS {
+            return Err(format!(
+                "Invalid regions: expected 1..{MAX_REGIONS} entries"
+            ));
+        }
+        // Red-team C1 — the invoke weight cap is ROW-LEVEL: the row mechanism below
+        // routes EVERY entry through the invoke arm when ANY entry says "invoke", so
+        // the fp16-overflow cap binds EVERY entry's weight, not just the
+        // invoke-styled one. Computed once, before the loop.
+        let row_has_invoke = entries
+            .iter()
+            .any(|entry| entry.get("style").and_then(Value::as_str) == Some("invoke"));
+        for (index, entry) in entries.iter().enumerate() {
+            let entry_object = entry
+                .as_object()
+                .ok_or_else(|| format!("Invalid regions[{index}]: expected an entry object"))?;
+            if !entry_object.keys().all(|key| {
+                ["mask", "area", "prompt", "weight", "order", "style"].contains(&key.as_str())
+            }) {
+                return Err(format!(
+                    "Invalid regions[{index}]: unknown entry key; the closed set is mask|area (exactly one), prompt, weight?, order?, style?"
+                ));
+            }
+            let has_mask = entry_object.contains_key("mask");
+            let has_area = entry_object.contains_key("area");
+            if has_mask == has_area {
+                return Err(format!(
+                    "Invalid regions[{index}]: exactly one locator is required - mask or area, never both and never neither"
+                ));
+            }
+            if has_mask && !entry_object["mask"].as_str().is_some_and(mask_name) {
+                return Err(format!(
+                    "Invalid regions[{index}].mask: an uploaded mask placement (deas-masks/...)"
+                ));
+            }
+            if let Some(area) = entry_object.get("area") {
+                let rectangle = area.as_object().ok_or_else(|| {
+                    format!("Invalid regions[{index}].area: expected {{x,y,width,height}}")
+                })?;
+                if rectangle.len() != 4
+                    || !["x", "y", "width", "height"]
+                        .iter()
+                        .all(|key| rectangle.contains_key(*key))
+                {
+                    return Err(format!(
+                        "Invalid regions[{index}].area: exactly {{x,y,width,height}} as fractions 0..1"
+                    ));
+                }
+                // Validate every edge first, THEN the bounds — a sum read before the
+                // opposite edge was checked would read a non-number.
+                let mut edges: Vec<(&str, f64)> = Vec::with_capacity(4);
+                for key in ["x", "y", "width", "height"] {
+                    match rectangle[key]
+                        .as_f64()
+                        .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+                    {
+                        Some(value) => edges.push((key, value)),
+                        None => {
+                            return Err(format!(
+                                "Invalid regions[{index}].area.{key}: a finite fraction 0..1"
+                            ));
+                        }
+                    }
+                }
+                for (key, value) in &edges {
+                    if ["width", "height"].contains(key) && *value <= 0.0 {
+                        return Err(format!(
+                            "Invalid regions[{index}].area.{key}: greater than 0"
+                        ));
+                    }
+                }
+                if edges[0].1 + edges[2].1 > 1.0 || edges[1].1 + edges[3].1 > 1.0 {
+                    return Err(format!(
+                        "Invalid regions[{index}].area: x + width and y + height stay within 1"
+                    ));
+                }
+            }
+            match entry_object.get("prompt") {
+                Some(prompt)
+                    if prompt.as_str().is_some_and(|text| {
+                        !text.is_empty()
+                            && text.encode_utf16().count() <= 16384
+                            && !text.contains('\0')
+                    }) => {}
+                _ => {
+                    return Err(format!(
+                        "Invalid regions[{index}].prompt: a non-empty string of at most 16384 UTF-16 units without NUL"
+                    ));
+                }
+            }
+            if let Some(weight) = entry_object.get("weight") {
+                if !weight
+                    .as_f64()
+                    .is_some_and(|n| n.is_finite() && (0.0..=10.0).contains(&n))
+                {
+                    return Err(format!(
+                        "Invalid regions[{index}].weight: a finite number 0..=10"
+                    ));
+                }
+            }
+            if let Some(order) = entry_object.get("order") {
+                if order.as_u64().is_none() {
+                    return Err(format!(
+                        "Invalid regions[{index}].order: an integer >= 0 (a tie-break only)"
+                    ));
+                }
+            }
+            // PR13 stage 2 leg A — the per-entry `style`: the closed vocabulary and the
+            // mask-shaped law. "stock" (the default) compiles the stage-1 ConditioningSet*
+            // chain; "invoke" compiles the DaSiWa pack's per-family invoke node (anima →
+            // DaSiWaRegionalAnimaPrompting, krea-2 → DaSiWaRegionalKrea2Prompting, sdxl →
+            // DaSiWaRegionalSdxlPrompting — the ported InvokeAI cross-attention mask). The
+            // invoke mechanism is mask-shaped: an area locator beside it refuses HERE, under
+            // both styles' walls, before the temporal wall ever reads the row.
+            if let Some(style) = entry_object.get("style") {
+                match style.as_str() {
+                    Some("stock") | Some("invoke") => {}
+                    _ => {
+                        return Err(format!(
+                            "Invalid regions[{index}].style: \"stock\" or \"invoke\""
+                        ))
+                    }
+                }
+                if style.as_str() == Some("invoke") && has_area {
+                    return Err(format!(
+                        "Invalid regions[{index}]: style \"invoke\" is mask-shaped - area locators stay stock-only"
+                    ));
+                }
+            }
+            // PR13 stage 2 leg B — the MEASURED invoke weight cap (INVOKE_WEIGHT_CAP),
+            // ROW-LEVEL (red-team C1): the row is ONE mechanism — when ANY entry names
+            // style "invoke", EVERY entry rides the invoke arm (the law below), so the
+            // fp16-overflow cap binds EVERY entry's weight. An unstyled {weight: 5}
+            // beside an invoke entry used to slip past the per-entry wall and render
+            // BLACK. Refuse BY NAME, never silently clamp. The range law above already
+            // refused anything outside 0..=10, so a weight reaching here is finite and
+            // in range.
+            if row_has_invoke {
+                if let Some(weight) = entry_object.get("weight") {
+                    if weight.as_f64().is_some_and(|n| n > INVOKE_WEIGHT_CAP) {
+                        let own_invoke =
+                            entry_object.get("style").and_then(Value::as_str) == Some("invoke");
+                        return Err(format!(
+                            "Invalid regions[{index}].weight: style \"invoke\" caps weight at {:.1} - above it the model's fp16 activations overflow and the row renders black (measured){}",
+                            INVOKE_WEIGHT_CAP,
+                            if own_invoke {
+                                "; use style \"stock\" for stronger regional blending (weight up to 10)"
+                            } else {
+                                "; the row's invoke arm routes EVERY entry through the invoke node, so this cap binds it too - the whole row must go stock to carry a heavier weight"
+                            }
+                        ));
+                    }
+                }
+            }
+        }
+        // PR13 stage 2 leg A — the row is ONE mechanism: when any entry names style
+        // "invoke", every entry rides the invoke arm (stock-or-absent); an explicit
+        // "stock" beside an "invoke" refuses. The design names one arm per row — the stock
+        // Set chain and the pack node never share a conditioning head, and a mixed row has
+        // no defined merge (which arm owns the base entry?). Leg B may revisit per entry.
+        let has_invoke = row_has_invoke;
+        let has_explicit_stock = entries
+            .iter()
+            .any(|entry| entry.get("style").and_then(Value::as_str) == Some("stock"));
+        if has_invoke && has_explicit_stock {
+            return Err(
+                "Invalid regions: style is per-row in this build - an explicit \"stock\" entry beside an \"invoke\" entry refuses; give the whole row one style".into(),
+            );
+        }
+    }
     // `family` names a checkpoint-loader family whose recipe points differ (Lumina2 latent/patch); optional.
     let family = object.get("family");
     if family.is_some_and(|f| !f.as_str().is_some_and(safe_choice)) {
@@ -834,7 +1213,19 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
                 "MOSS-Image dimensions must be multiples of {multiple}"
             ));
         }
-        if ["inputLayers", "refine", "sigmas", "upscaleModel"]
+        // The refine pass re-encodes through the Flux2 VAE, so its target rides the same /16 grid.
+        if let Some(r) = object.get("refine").and_then(Value::as_object) {
+            for k in ["width", "height"] {
+                if let Some(n) = r.get(k).and_then(Value::as_u64) {
+                    if n % multiple != 0 {
+                        return Err(format!(
+                            "MOSS-Image refine dimensions must be multiples of {multiple}"
+                        ));
+                    }
+                }
+            }
+        }
+        if ["inputLayers", "sigmas"]
             .iter()
             .any(|k| object.contains_key(*k))
             || object
@@ -842,7 +1233,7 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
                 .is_some_and(|o| o.as_object().is_none_or(|o| !o.is_empty()))
             || resize.is_some_and(|r| r.get("pad").is_some())
         {
-            return Err("MOSS-Image supports plain text-to-image, VAE image-to-image, masked inpaint and LoRAs; layers, refine, custom sigmas, padding and model options are unverified".into());
+            return Err("MOSS-Image supports plain text-to-image, VAE image-to-image, masked inpaint, LoRAs and the refine/upscale post pass; layers, custom sigmas, padding and model options are unverified".into());
         }
     }
     // Skip Layer Guidance (MOSS only): comma-separated layer numbers; empty means the unchanged graph.
@@ -875,7 +1266,10 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
     // SDXL ReVision: a reference picture encoded by core CLIP-vision nodes and applied to the positive conditioning.
     let reference = object.get("imageReference");
     let native_reference = object.get("nativeImageReference");
-    let h3_family = diffusion.is_some_and(|d| d["clipType"] == "minimax");
+    let h3_family = diffusion.is_some_and(|d| d["clipType"] == "minimax")
+        // Families whose recipe replaces the encode nodes with a conditioning node (MiniMax H3
+        // Image) have no h3Edit arm: the `minimax` clip type alone no longer implies the video still.
+        && image_recipe_of(family.and_then(Value::as_str), diffusion).cond_node.is_none();
     // The Director-based still arm is an EXPLICIT, NAMED opt-in: `h3Edit.ref2img: true` (owner ruling
     // 2026-12-06). Stock DEAS picture-edit behaviour — `MiniMaxH3ReferenceToVideo`, canvas matched to the
     // input picture — stays the DEFAULT and compiles exactly as it always did. The switch buys the RefMod
@@ -908,6 +1302,17 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
         );
     }
     let h3_ref2img = h3_ref2img_engaged(h3);
+    // PR13 stage 1 — the H3 law: regions ride the image conditioning legs (KSampler/CFGGuider);
+    // the H3 arms route conditioning through their own nodes, where a region mask is a plausible
+    // SILENT NO-OP (the design §5(b) H3 trap — assert visible effect, never node presence).
+    // Refused by name here, before any graph is built, so the H3 dispatch never sees a row with
+    // regions; the door mirrors the pair in `check_pairing_laws` so the row never spends a cycle.
+    if regions.is_some() && h3.is_some() {
+        return Err(
+            "Invalid regions: the MiniMax H3 arms route conditioning through their own nodes, where a region mask is a silent no-op; regions ride the image families only"
+                .into(),
+        );
+    }
     let h3_refmods = h3.and_then(|h| h.get("refmods").filter(|rows| rows.is_array()));
     // Shape first: a `refmods` that is not an array would read as no rows at all. Then the SWITCH law: rows
     // ask for the Director and only `ref2img: true` engages it. Then the pairing: `audioVae` is the
@@ -963,6 +1368,22 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
             );
         }
     }
+    // The H3 Dial Rack rides the still arm too: the ARRAY `dials` wire word — the
+    // ladder OBJECT shape never reaches compile (the Agent door lifts it as the
+    // ladder tier, and the stock UI's ladder rides its own block). The family
+    // wall, the cap and the row grammar keep their ONE homes in `jobs_video`
+    // (`validate_still_dials`); the still correction is the clip clock — a still
+    // has no clip for a `time` curve to sample against. The rack rides the
+    // Director arm only: a still that does not engage it refuses by name rather
+    // than dropping the rows silently.
+    let dials = object.get("dials");
+    if dials.is_some() && !h3_ref2img {
+        return Err(
+            "Invalid dials: the Dial Rack rides MiniMax H3 video rows or the h3Edit.ref2img Director still arm; this still intent engages neither"
+                .into(),
+        );
+    }
+    crate::jobs_video::validate_still_dials(i)?;
     if h3.is_some()
         && (image.is_none() || object.contains_key("sigmas") || object.contains_key("refine"))
     {
@@ -985,6 +1406,31 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
             return Err("faceRefine on images needs a MiniMax H3 edit".into());
         }
         crate::jobs_face_refine::validate(f)?;
+    }
+    // `rtxPost`: the NVIDIA RTX refine/upscale stage on an image row — the same
+    // `DaSiWa_RTX_UpscalerRefiner` node the video arm reaches through `videoPost.rtx`, spliced
+    // after the decode. Owner ruling 2026-12-13: legal for ALL image families; it consumes
+    // IMAGE and returns IMAGE, so it sits downstream of every conditioning leg and cannot
+    // touch it. The stage law is the video arm's own (`validate_rtx`, one home, the refusal
+    // word names the key the caller sent); the NVIDIA vendor truth is gated at the agent door
+    // (`jobs_video_post::validate_rtx_hardware_still`), where the installed plan is readable,
+    // before any card is spent.
+    // The leg law (R1, owner-approved, one home `jobs_video_post::rtx_post_leg_refusal`): a row
+    // carrying a leg whose output canvas the stage cannot yet measure — `refine`,
+    // `inputResize`, `inpaintCrop`, `latentUpscale` with a reshaping scale — refuses by name;
+    // a plain t2i/i2i row keeps `rtxPost`. The RESULT canvas law runs AFTER the field/integer
+    // laws below (R7): the source extent is the row's own validated width/height pair, because
+    // the canvas-reshaping legs are refused by name by then. Posture, honestly stated (R8): the
+    // stage operates on the DECODED image and is never re-encoded; the node's `Scale` path
+    // multiplies the canvas and aligns each edge to 8 (the node's own `divisible_by`), so the
+    // RESULT canvas obeys the stock canvas law on its own terms — NOT the same posture as the
+    // latent-upscale law, which bounds a latent canvas before any decode.
+    let rtx_post = object.get("rtxPost");
+    if let Some(rtx_post) = rtx_post {
+        crate::jobs_video_post::validate_rtx(rtx_post, "rtxPost")?;
+        if let Some(refusal) = crate::jobs_video_post::rtx_post_leg_refusal(object) {
+            return Err(refusal);
+        }
     }
     // `latentUpscale` (H3 edits only): DaSiWaH3TiledUpscale after the sampler, the same settings as H3 video.
     // The node rejects masked source latents, so a mask (and with it Inpaint only masked) is refused here.
@@ -1058,6 +1504,7 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
             + 2 * usize::from(image.is_some())
             + usize::from(diffusion.is_some())
             + usize::from(h3.is_some())
+            + usize::from(dials.is_some())
             + usize::from(reference.is_some())
             + usize::from(native_reference.is_some())
             + usize::from(resize.is_some())
@@ -1070,7 +1517,9 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
             + usize::from(layers.is_some())
             + usize::from(family.is_some())
             + usize::from(latent_upscale.is_some())
+            + usize::from(rtx_post.is_some())
             + usize::from(skip_layers.is_some())
+            + usize::from(regions.is_some())
         || fields.iter().any(|key| !object.contains_key(*key))
     {
         return Err("Missing or unknown diagnostic intent fields".into());
@@ -1163,11 +1612,26 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
                     | (Some("moss-image"), Some("moss_image"))
                     | (Some("minimax-h3"), Some("minimax"))
             )
-            || r.as_object().is_none_or(|o| o.len() != 2)
+            // MD-12: the bag additionally admits `resolution` (integer 0..4096, the core node's
+            // own min/max) on qwen-image-2.1 rows - the knob's home is the TextEncodeQwenImage21
+            // node, so no other method's bag may carry it.
+            || !r.as_object().is_some_and(|o| {
+                o.len() == 2
+                    || (o.len() == 3
+                        && o.contains_key("resolution")
+                        && r["method"] == "qwen-image-2.1"
+                        && r["resolution"].as_u64().is_some_and(|n| n <= 4096))
+            })
             || !r["images"].as_array().is_some_and(|v| {
                 // H3: 9 core reference slots, the edited picture always takes <Picture 1>.
+                // Qwen 2.1: the core TextEncodeQwenImage21 autogrow names image_1..image_16.
                 !v.is_empty()
-                    && v.len() <= if r["method"] == "minimax-h3" { 8 } else { 4 }
+                    && v.len()
+                        <= match r["method"].as_str() {
+                            Some("minimax-h3") => 8,
+                            Some("qwen-image-2.1") => 16,
+                            _ => 4,
+                        }
                     && v.iter().all(|e| e.as_str().is_some_and(model_name))
             })
             || (r["method"] == "qwen-image-2.1"
@@ -1175,7 +1639,7 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
                     .iter()
                     .any(|k| i[*k].as_u64().is_none_or(|n| n % 32 != 0)))
     }) {
-        return Err("Invalid nativeImageReference: ordered 1..4 safe image names (1..8 for minimax-h3), method matching qwen-image-2.1/qwen_image, krea-2/krea2, moss-image/moss_image or minimax-h3/minimax; Qwen dimensions aligned to 32".into());
+        return Err("Invalid nativeImageReference: ordered 1..4 safe image names (1..16 for qwen-image-2.1, 1..8 for minimax-h3), method matching qwen-image-2.1/qwen_image, krea-2/krea2, moss-image/moss_image or minimax-h3/minimax; Qwen dimensions aligned to 32; optional integer resolution 0..4096 only on qwen-image-2.1 rows".into());
     }
     for (field, min, max, integer, alignment) in [
         ("seed", 0.0, 9_007_199_254_740_991.0, true, 1.0),
@@ -1192,6 +1656,19 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
     }
     if i["width"].as_f64().unwrap() * i["height"].as_f64().unwrap() > 16_777_216.0 {
         return Err("Diagnostic pixel limit exceeded".into());
+    }
+    // The rtxPost canvas law (R7: AFTER the field/integer laws above — a malformed
+    // width/height answers with its own field sentence, not a canvas one). The source
+    // extent is the row's own validated pair; the canvas-reshaping legs are already
+    // refused by name (R1). One shared sentence with the door mirror
+    // (`jobs_video_post::rtx_post_canvas_law`).
+    if let Some(rtx_post) = object.get("rtxPost") {
+        let scale = rtx_post["upscale"]["scale"].as_f64().unwrap_or(1.0);
+        crate::jobs_video_post::rtx_post_canvas_law(
+            i["width"].as_u64().unwrap_or(0),
+            i["height"].as_u64().unwrap_or(0),
+            scale,
+        )?;
     }
     if let Some(r) = resize {
         let aligned = |v: &Value, min: f64| {
@@ -1262,10 +1739,52 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
     }
     // The family declares latent/negative/sampling patch; unknown architectures keep the plain graph.
     let recipe = image_recipe_of(object.get("family").and_then(Value::as_str), diffusion);
+    // PR13 stage 2 leg A red-team — the invoke arm's tiled wall, the temporal wall's sibling,
+    // and BEFORE it on purpose (the door answers the same order): style:"invoke" regional
+    // masking is FULL-FRAME (the ported mechanism masks the image token grid as one picture),
+    // while refine.tiled slices the frame into overlapping latent tiles — every tile forward
+    // would receive the full-image mask resized into tile-local tokens, whole-layout
+    // corruption. Today anima (the leg-A invoke family) IS temporal-latent, so the temporal
+    // wall below would shadow this one — true, but not the law the row's own style choice
+    // violated; the invoke sentence answers first.
+    let invoke_regions = regions.is_some_and(|rows| {
+        rows.as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry.get("style").and_then(Value::as_str) == Some("invoke"))
+        })
+    });
+    if invoke_regions && refine.is_some_and(|r| r.get("tiled").is_some()) {
+        return Err(
+            "Invalid regions: style \"invoke\" regional masking is full-frame - refine.tiled slices the frame"
+                .into(),
+        );
+    }
     if recipe.temporal_latent && refine.is_some_and(|r| r.get("tiled").is_some()) {
         return Err(
             "Invalid refine.tiled: tiled diffusion does not support temporal latent families"
                 .into(),
+        );
+    }
+    // PR13 stage 1 — the area/temporal wall, the refine.tiled law's sibling (the queue
+    // door answers it first in `check_pairing_laws`; this is the compile-side mirror, so a
+    // row that bypasses the door still refuses before any graph is built): an `area`
+    // locator compiles to the stock ConditioningSetAreaPercentage, which stores a 4-value
+    // percentage tuple; a temporal-latent family's empty latent is unsqueezed to 5-D and
+    // `process_conds` resolves the percentage areas against 3 dims, so the position loop
+    // reads a[4] of a 4-element tuple and the backend's sampler dies with `tuple index out
+    // of range` (measured live: EVERY anima/krea-2 area row fails identically — 1 entry,
+    // 2 entries, any weight; mask locators measure 3/3 renders done on the same families).
+    // Keyed off the resolved recipe's temporal flag, NEVER family names: a future 3-D-latent
+    // family inherits the wall. Mask-only rows on a temporal family are ADMITTED.
+    if recipe.temporal_latent
+        && regions.is_some_and(|rows| {
+            rows.as_array()
+                .is_some_and(|entries| entries.iter().any(|entry| entry.get("area").is_some()))
+        })
+    {
+        return Err(
+            "Invalid regions: area locators do not support temporal latent families".into(),
         );
     }
     // The family half of the canvas law (PLAN D-15): the generic numeric table already
@@ -1279,6 +1798,45 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
             .and_then(|d| d.get("family"))
             .and_then(Value::as_str)
     });
+    // PR13 stage 2 leg B — the invoke-style wall, widened: style:"invoke" regions compile
+    // to the DaSiWa pack's per-family invoke node (anima -> DaSiWaRegionalAnimaPrompting,
+    // krea-2 -> DaSiWaRegionalKrea2Prompting, sdxl -> DaSiWaRegionalSdxlPrompting), each
+    // porting InvokeAI's boolean cross-attention mask onto its own DiT. The three ported
+    // families are admitted; every other family refuses. The mechanism is family-specific,
+    // so the wall keys off the row's OWN family id — the explicit `family` or the
+    // `diffusion.family` seat; the clipType fallback cannot prove a family (`stable_diffusion`
+    // is shared with sd15 and friends), so a row that names no family refuses too, with
+    // the law named.
+    if invoke_regions && !matches!(named_family, Some("anima") | Some("krea-2") | Some("sdxl")) {
+        return Err(format!(
+            "Invalid regions: style \"invoke\" is admitted on the anima, krea-2 and sdxl families only (each family compiles to its own ported InvokeAI cross-attention node); this row names {}",
+            named_family.unwrap_or("no family")
+        ));
+    }
+    // PR13 stage 2 leg A red-team — the invoke arm's aspect wall (the door's twin): the ported
+    // token grid derives from the mask's aspect, and the refine clone rebuilds the mask at the
+    // refine canvas's OWN token count — a refine whose width/height aspect differs from the row
+    // canvas can pick the TRANSPOSED factor pair and misalign every region silently. Row facts
+    // only: the mask's OWN aspect wall is client-side (the companion script's geometry wall —
+    // the mask ledger stores placements, byte counts and hashes, never pixel resolutions, so
+    // the door cannot stat mask bytes cheaply), and the node's aspect fallback stays documented
+    // best-effort for standalone use.
+    if invoke_regions {
+        if let Some(block) = refine {
+            if let (Some(rw), Some(rh)) = (
+                block.get("width").and_then(Value::as_u64),
+                block.get("height").and_then(Value::as_u64),
+            ) {
+                if let (Some(cw), Some(ch)) = (i["width"].as_u64(), i["height"].as_u64()) {
+                    if rw * ch != cw * rh {
+                        return Err(format!(
+                            "Invalid regions: style \"invoke\" needs the refine pass to keep the row canvas aspect - this row's canvas is {cw}x{ch} and its refine names {rw}x{rh}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let grid = crate::model_families::canvas_grid(named_family);
     if grid > LATENT_GRID {
         let family_word = named_family.unwrap_or("this family");
@@ -1309,6 +1867,16 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
         graph["5"]["inputs"]["negative"] = json!(["2", 1]);
         graph["5"]["inputs"]["latent_image"] = json!(["2", 2]);
     }
+    // MiniMax H3 Image: one conditioning node carries prompt + canvas and emits the image latent
+    // beside the positive (outputs positive/latent); node 4 is dropped and the negative stays the
+    // family-declared ConditioningZeroOut (node 3, `negative: "zero"`).
+    if let Some((node, latent_out)) = recipe.cond_node {
+        graph["2"] = json!({"class_type":node,"inputs":{"clip":["1",1],"prompt":i["positivePrompt"],"width":i["width"],"height":i["height"]}});
+        if let Some(object) = graph.as_object_mut() {
+            object.remove("4");
+        }
+        graph["5"]["inputs"]["latent_image"] = json!(["2", latent_out]);
+    }
     let latent = graph["5"]["inputs"]["latent_image"].clone();
     let (mut model, mut clip, mut vae) = (json!(["1", 0]), json!(["1", 1]), json!(["1", 2]));
     if let Some(rules) = wildcard {
@@ -1317,8 +1885,10 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
         inputs["positive_input"] = i["positivePrompt"].clone();
         inputs["negative_input"] = i["negativePrompt"].clone();
         graph["WP"] = json!({"class_type":crate::wildcard::NODE,"inputs":inputs});
-        graph["2"]["inputs"]["text"] = json!(["WP", 0]);
-        if !recipe.zero_negative && recipe.encode_node.is_none() {
+        if recipe.encode_node.is_none() && recipe.cond_node.is_none() {
+            graph["2"]["inputs"]["text"] = json!(["WP", 0]);
+        }
+        if !recipe.zero_negative && recipe.encode_node.is_none() && recipe.cond_node.is_none() {
             graph["3"]["inputs"]["text"] = json!(["WP", 1]);
         }
     }
@@ -1381,11 +1951,29 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
     }
     // MOSS Skip Layer Guidance: core Simple SLG patches only the uncond branch (the ComfyUI form of uncond_skip_layers);
     // chained after the sampling patch so the sigma-based thresholds share the same shift (official MOSS ComfyUI README).
+    // The id must stay clear of the i2i resize chain's "S" (ImageScale): a shared key let the
+    // resize overwrite the SLG entry and leave the sampler's model link on an IMAGE node.
     if let Some(s) = i["skipLayers"].as_str().filter(|s| !s.is_empty()) {
-        graph["S"] = json!({"class_type":"SkipLayerGuidanceDiTSimple","inputs":{"model":model,"double_layers":"","single_layers":s,"start_percent":0.0,"end_percent":1.0}});
-        model = json!(["S", 0]);
+        graph["SLG"] = json!({"class_type":"SkipLayerGuidanceDiTSimple","inputs":{"model":model,"double_layers":"","single_layers":s,"start_percent":0.0,"end_percent":1.0}});
+        model = json!(["SLG", 0]);
     }
     graph["2"]["inputs"]["clip"] = clip.clone();
+    if recipe.cond_node.is_some() {
+        // The conditioning node anchors reference latents through the VAE (optional input, wired
+        // per the official Comfy-Org H3-Image templates even for text-to-image).
+        graph["2"]["inputs"]["vae"] = vae.clone();
+        // MD-10 edit slice A: the family's native reference pictures ride the node's autogrow
+        // inputs - image_1 is the picture to edit, the rest are <Picture n> references under the
+        // node's own prompt labelling. The video H3 edit graph (h3_edit) keeps its own lanes.
+        if let Some(images) = i["nativeImageReference"]["images"].as_array() {
+            for (n, image) in images.iter().enumerate() {
+                let id = format!("RI{n}");
+                graph[&id] = json!({"class_type":"LoadImage","inputs":{"image":image}});
+                let key = format!("image_{}", n + 1);
+                graph["2"]["inputs"][&key] = json!([id, 0]);
+            }
+        }
+    }
     if recipe.encode_node.is_none() {
         if recipe.zero_negative {
             graph["3"] =
@@ -1524,12 +2112,196 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
             let (ri, ce, uc) = (format!("RI{i}"), format!("CE{i}"), format!("UC{i}"));
             graph[&ri] = json!({"class_type":"LoadImage","inputs":{"image":e["image"]}});
             graph[&ce] = json!({"class_type":"CLIPVisionEncode","inputs":{"clip_vision":["CV",0],"image":[&ri,0]}});
-            graph[&uc] = json!({"class_type":"unCLIPConditioning","inputs":{"conditioning":cond,"clip_vision_output":[&ce,0],"strength":e["strength"],"noise_augmentation":0.0}});
+            // noise_augmentation is the stock integer 0 for BYTE parity: a JS number
+            // cannot carry 0.0 distinctly from 0 (JSON.stringify(0.0) === "0"), so the
+            // mirror emits the int and this compiler must too — the node's FLOAT seat
+            // coerces it (ComfyUI validate_inputs). The f64 form would diverge the two
+            // graphs' serializations (the parity harness pins the walk).
+            graph[&uc] = json!({"class_type":"unCLIPConditioning","inputs":{"conditioning":cond,"clip_vision_output":[&ce,0],"strength":e["strength"],"noise_augmentation":0}});
             cond = json!([&uc, 0]);
         }
         for node in graph.as_object_mut().unwrap().values_mut() {
             if node["inputs"].get("positive") == Some(&json!(["2", 0])) {
                 node["inputs"]["positive"] = cond.clone();
+            }
+        }
+    }
+    // PR13 stage 1 — REGIONAL PROMPTING, THE ADDITIVE LAW (red-team blocker fix):
+    // the stock Set nodes COPY every entry, OVERWRITE the area/mask/strength keys and
+    // PRESERVE list length (node_helpers.conditioning_set_values WITHOUT append=True),
+    // so a SERIAL chain would leave ONE entry per row — the last region wins per
+    // locator kind and the base entry is transformed in place (pixels outside the
+    // surviving mask then accumulate zero weight, and the sampler's positive
+    // prediction there floors to zero: samplers.py _calc_cond_batch out_counts).
+    // This arm therefore builds the ADDITIVE shape the documented law names: the
+    // BASE entry (the row's current positive anchor) stays UNTOUCHED, every region
+    // gets its OWN CLIPTextEncode (the same clip source the base encode uses) into
+    // its OWN Set node, and ConditioningCombine — list CONCATENATION (nodes.py
+    // `conditioning_1 + conditioning_2`) — joins them folding left. The sampler then
+    // weighs every entry per pixel: at strength s a region blends with the base as
+    // (base·1 + region·s)/(1+s) — 50/50 at s=1 — and where no region covers, base
+    // only. That law is TRUE only for the additive shape.
+    //
+    // THE ORIGIN LAW (orchestrator ruling, encode + pin test): the arm runs AFTER
+    // the ReVision walk and BEFORE the refine clone, which is what keeps every
+    // existing walk honest:
+    //   1. the ReVision walk (:1636) already ran — it saw the untouched ["2",0]
+    //      positive links and left the row's anchor where its own chain put it; the
+    //      base entry here IS that anchor: node "2"'s output on every row that
+    //      carries no ReVision blend, the unCLIP head where `imageReference` did —
+    //      the regions then blend onto the reference blend instead of orphaning
+    //      either leg (refusing beats dropping, in every direction);
+    //   2. the refine clone (:1669) inherits the combined head — `RG` (and `R5`,
+    //      the clone of node "5") keep sampling the regions, so the second pass
+    //      applies them like the first;
+    //   3. the nativeImageReference walk (:1735, AFTER this arm) still sees the
+    //      base entry's own ["2",0] CONDITIONING input — this arm's re-home walk
+    //      touches `positive` links ONLY — and re-homes it to ["QI",0], so a
+    //      native-reference row keeps its QI anchor AND gets the regions (the
+    //      pinned ORIGIN LAW test). The region encodes carry the row's clip chain
+    //      directly and the QI walk never touches them.
+    // Regions never touch negativePrompt, the zero-negative family or the H3 arms:
+    // an H3 row is refused by name in the validation section, before any graph is
+    // built. Node ids live in an unused namespace — `RG` alone is the refine
+    // clone's; `RX0..RX7` (region encodes), `RY0..RY7` (combines), `RG0..RG7`
+    // (set nodes) and `RM0..RM7` (mask loaders) collide with nothing the graph
+    // emits (numbers 1-9; A/B/C/E/G/I/K/M/N/P/Q/S/T/U/V/W/X/Y/Z; L1..L1024;
+    // I0-3/R0-3/B0-3; CE/UC/RI{n}; UL/UM/IC/IS/MC/CI/MS/NM/ZD/B7/R5/R6/RE/RT/
+    // RG/RZ/QI/QR/WP; the video-post SV/PM/PU/LP/RVS/PF family; the video arm's
+    // RC/CP/CR/GU/SEP/CAT ids; refine/lying-sigma ids).
+    if let Some(entries) = regions.and_then(Value::as_array) {
+        // The order-stable sequence (DEAS-defined semantics — no Invoke precedent): entries apply
+        // in ascending `order`, stable on ties in row order. `sort_by_key` is stable, and the row
+        // index is the tie-break key, so the sequence is deterministic in both compilers.
+        let mut ordered: Vec<(usize, &Value)> = entries.iter().enumerate().collect();
+        ordered.sort_by_key(|(index, entry)| {
+            (
+                entry.get("order").and_then(Value::as_u64).unwrap_or(0),
+                *index,
+            )
+        });
+        // The anchor the conditioning legs left: the CFGGuider on a sigma-schedule row, the
+        // KSampler otherwise — both still carry the row's positive link at this point.
+        let anchor = if sigmas.is_some() || recipe.sigma_node.is_some() {
+            graph["G"]["inputs"]["positive"].clone()
+        } else {
+            graph["5"]["inputs"]["positive"].clone()
+        };
+        // The region encodes follow the SAME clip source the base encode uses: node "2"'s
+        // clip input IS the row's final text-encoder chain (the checkpoint seat's CLIP
+        // output, the split-loader/LoRA chain, or the encode-node family's own seat) —
+        // the wildcard leg re-homes node "2"'s TEXT only, never its clip.
+        let clip = graph["2"]["inputs"]["clip"].clone();
+        // PR13 stage 2 leg A — the arm is ONE mechanism per row: when any entry names
+        // style "invoke" (the mixed row already refused in validation), the pack node
+        // replaces the ConditioningSet* chain entirely.
+        let invoke = entries
+            .iter()
+            .any(|entry| entry.get("style").and_then(Value::as_str) == Some("invoke"));
+        if invoke {
+            // THE INVOKE ARM (leg B): the row's regions compile to the DaSiWa pack's
+            // per-family invoke node (anima → DaSiWaRegionalAnimaPrompting, krea-2 →
+            // DaSiWaRegionalKrea2Prompting, sdxl → DaSiWaRegionalSdxlPrompting) — each the
+            // ported InvokeAI boolean cross-attn mask for its own DiT. The wall above has
+            // already guaranteed the family is one of the three and the invoke input surface
+            // is identical across the three nodes, so ONLY the class_type branches (the TS
+            // mirror branches identically; the differential test pins the byte-parity). The
+            // node merges the base entry + every region entry into ONE
+            // conditioning (the model's cond_cat path samples each entry as its own batch
+            // row; the Invoke mechanism needs one concatenated context), patches the model
+            // clone's even-block cross-attention, and emits (MODEL, CONDITIONING). The
+            // re-home law is the stage-1 one, widened: every `positive` link still at the
+            // anchor follows the node's CONDITIONING output, and every `model` link still
+            // at the anchor follows the node's MODEL output — the refine clone (created
+            // AFTER this arm) inherits the patched model and the merged head, so the second
+            // pass samples them like the first. The walk runs BEFORE the node is inserted
+            // (the node's own model input is the anchor link; walking first keeps it from
+            // re-homing onto itself), and it touches `positive`/`model` links ONLY — the
+            // nativeImageReference walk (AFTER this arm) still re-homes the base entry's
+            // own ["2",0] conditioning input to ["QI",0], so a QI row keeps its anchor AND
+            // its regions. Node id `RN0` is new and collides with nothing the graph emits
+            // (the stage-1 namespaces RX/RY/RG/RM stay the stock arm's).
+            let anchor_model = if sigmas.is_some() || recipe.sigma_node.is_some() {
+                graph["G"]["inputs"]["model"].clone()
+            } else {
+                graph["5"]["inputs"]["model"].clone()
+            };
+            for node in graph.as_object_mut().unwrap().values_mut() {
+                if node["inputs"].get("positive") == Some(&anchor) {
+                    node["inputs"]["positive"] = json!(["RN0", 1]);
+                }
+                if node["inputs"].get("model") == Some(&anchor_model) {
+                    node["inputs"]["model"] = json!(["RN0", 0]);
+                }
+            }
+            let mut inputs = json!({"model": anchor_model, "conditioning": anchor});
+            for (position, (_, entry)) in ordered.iter().enumerate() {
+                // The region's own encode: its prompt text on the row's clip chain.
+                let encode = format!("RX{position}");
+                graph[&encode] = json!({"class_type":"CLIPTextEncode","inputs":{"text":entry["prompt"],"clip":clip.clone()}});
+                // The region mask rides the inpaint mask law: red channel, `deas-masks/`
+                // placement (the slot form resolved at the queue door, e16). The invoke
+                // mechanism is mask-shaped: an area locator refused in validation.
+                let load = format!("RM{position}");
+                graph[&load] = json!({"class_type":"LoadImageMask","inputs":{"image":entry["mask"],"channel":"red"}});
+                // The weight rides the row's OWN number representation (the same convention
+                // the stock arm's strength rides): an absent weight is the stock integer 1.
+                let slot = position + 1;
+                inputs[format!("conditioning_{slot}")] = json!([encode, 0]);
+                inputs[format!("mask_{slot}")] = json!([load, 0]);
+                inputs[format!("strength_{slot}")] =
+                    entry.get("weight").cloned().unwrap_or_else(|| json!(1));
+            }
+            // Leg B — the emitted node is the family's OWN port: the wall above has
+            // already guaranteed the family is one of anima, krea-2 or sdxl, and the
+            // invoke input surface is identical across the three nodes (model,
+            // conditioning, conditioning_{n}/mask_{n}/strength_{n}); only class_type
+            // branches. The TS mirror (compileRecipe's invoke arm) branches identically —
+            // the differential test pins the byte-parity.
+            let rn_class = match named_family {
+                Some("krea-2") => "DaSiWaRegionalKrea2Prompting",
+                Some("sdxl") => "DaSiWaRegionalSdxlPrompting",
+                _ => "DaSiWaRegionalAnimaPrompting",
+            };
+            graph["RN0"] = json!({"class_type":rn_class,"inputs":inputs});
+        } else {
+            // The base entry stays UNTOUCHED: the fold starts from the anchor itself.
+            let mut head = anchor.clone();
+            for (position, (_, entry)) in ordered.iter().enumerate() {
+                // The region's own encode: its prompt text on the row's clip chain.
+                let encode = format!("RX{position}");
+                graph[&encode] = json!({"class_type":"CLIPTextEncode","inputs":{"text":entry["prompt"],"clip":clip.clone()}});
+                let id = format!("RG{position}");
+                // The weight rides the row's OWN number representation (the cfg/strength convention):
+                // an absent weight is the stock integer 1, and serde_json's Number equality is
+                // representation-strict, so the default must match the TS mirror's `?? 1` byte for
+                // byte (the differential test pins it). Byte-parity of the weight holds for the
+                // default and for integer-valued weights; an explicit float rides the row's own
+                // representation through both compilers (semantic parity only — 1.0 stays 1.0 in
+                // the JSON the Rust compiler emits, while JS numbers render 1.0 as 1).
+                let weight = entry.get("weight").cloned().unwrap_or_else(|| json!(1));
+                if let Some(mask) = entry.get("mask").and_then(Value::as_str) {
+                    // The region mask rides the inpaint mask law: red channel, `deas-masks/`
+                    // placement (the slot form resolved at the queue door, e16).
+                    let load = format!("RM{position}");
+                    graph[&load] = json!({"class_type":"LoadImageMask","inputs":{"image":mask,"channel":"red"}});
+                    graph[&id] = json!({"class_type":"ConditioningSetMask","inputs":{"conditioning":[&encode,0],"mask":[&load,0],"strength":weight,"set_cond_area":"default"}});
+                } else {
+                    let area = &entry["area"];
+                    graph[&id] = json!({"class_type":"ConditioningSetAreaPercentage","inputs":{"conditioning":[&encode,0],"width":area["width"],"height":area["height"],"x":area["x"],"y":area["y"],"strength":weight}});
+                }
+                // The join: list concatenation, folded left — combine(base, r0), then that with
+                // r1, and so on. Every region is an ADDITIONAL entry beside the base.
+                let join = format!("RY{position}");
+                graph[&join] = json!({"class_type":"ConditioningCombine","inputs":{"conditioning_1":head,"conditioning_2":[&id,0]}});
+                head = json!([&join, 0]);
+            }
+            // The ReVision-walk pattern: every `positive` link still at the anchor follows the
+            // combined head. It applies for a single region too — one region is still a re-home.
+            for node in graph.as_object_mut().unwrap().values_mut() {
+                if node["inputs"].get("positive") == Some(&anchor) {
+                    node["inputs"]["positive"] = head.clone();
+                }
             }
         }
     }
@@ -1596,6 +2368,19 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
             h3_edit(&mut graph, i, h)?;
         }
     }
+    if h3.is_none() {
+        // The non-H3 image tail: `rtxPost` on any family and any image mode (owner ruling
+        // 2026-12-13 — the stage law is family-wide). The H3 arms splice their own copy inside
+        // `h3_edit`/`h3_refmod_still`, so this guard keeps the two from double-splicing. Every
+        // post leg re-homes its images input on the way (inpaint `Y`, refine `PG`, upscaleModel),
+        // so the chain lands on whatever link is current and composes with them in any order;
+        // the chain emitter owns the node shape (one table, the video arm's).
+        if let Some(rtx) = i.get("rtxPost") {
+            let source = graph["7"]["inputs"]["images"].take();
+            graph["7"]["inputs"]["images"] =
+                crate::jobs_video_post::chain(&mut graph, source, &json!({"rtx": rtx}));
+        }
+    }
     if let Some(tile) = o.get("vaeTile") {
         // Spatial tiles; the temporal values are the node defaults (used by video VAEs only).
         let tiles = json!({"tile_size":tile,"overlap":64,"temporal_size":64,"temporal_overlap":8});
@@ -1620,18 +2405,33 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
         let qwen = r["method"] == "qwen-image-2.1";
         let mut inputs = json!({"clip":graph["2"]["inputs"]["clip"],
             "prompt":graph["2"]["inputs"]["text"],"negative_prompt":graph["3"]["inputs"]["text"]});
+        // MD-12: the resolution knob rides the intent when set - the node's native law then owns
+        // geometry (every reference resized to about that area preserving its own aspect, the
+        // latent follows the first reference). Unset keeps the 0.1.48 law verbatim: resolution 0
+        // (each reference at its own size) and the QR scale pinning the first reference to the canvas.
+        let qwen_res = if qwen {
+            r["resolution"].as_u64().unwrap_or(0)
+        } else {
+            0
+        };
         if qwen {
             inputs["vae"] = vae.clone();
-            inputs["resolution"] = json!(0);
+            inputs["resolution"] = json!(qwen_res);
         }
         for (n, image) in r["images"].as_array().unwrap().iter().enumerate() {
             let id = format!("RI{n}");
             graph[&id] = json!({"class_type":"LoadImage","inputs":{"image":image}});
-            inputs[format!("{}image_{}", if qwen { "images." } else { "" }, n + 1)] =
-                json!([if qwen && n == 0 { "QR" } else { &id }, 0]);
+            inputs[format!("{}image_{}", if qwen { "images." } else { "" }, n + 1)] = json!([
+                if qwen && n == 0 && qwen_res == 0 {
+                    "QR"
+                } else {
+                    &id
+                },
+                0
+            ]);
         }
         // The first Qwen reference fixes output geometry; remaining references use the node's native /32 rounding.
-        if qwen {
+        if qwen && qwen_res == 0 {
             graph["QR"] = json!({"class_type":"ImageScale","inputs":{"image":["RI0",0],"upscale_method":"lanczos","width":i["width"],"height":i["height"],"crop":"center"}});
         }
         graph["QI"] = json!({"class_type":if qwen {"TextEncodeQwenImage21"} else {"DEAS_ImagePromptEncode"},"inputs":inputs});
@@ -1780,6 +2580,7 @@ fn h3_edit(graph: &mut Value, i: &Value, h: &Value) -> Result<(), String> {
             json!(["SS", 0]),
             f,
             (clip, vae.clone()),
+            &[],
         );
         graph["FR"]["inputs"]["still_image"] = json!(true);
         let final_image = if i.get("latentUpscale").is_some() {
@@ -1797,6 +2598,28 @@ fn h3_edit(graph: &mut Value, i: &Value, h: &Value) -> Result<(), String> {
         };
         graph["PG"] = json!({"class_type":"DEAS_ImagePostprocessGate","inputs":{"baseline":["B7",0],"image":final_image}});
         graph["7"]["inputs"]["images"] = json!(["PG", 0]);
+    }
+    if let Some(rtx) = i.get("rtxPost") {
+        // The RTX stage is the video arm's `PR` node, fed the still's block under `rtx` so
+        // `jobs_video_post::chain` owns the node shape (the Off/VSR upscale, the tier words,
+        // chunkFrames) — no second table. It lands AFTER the decode/frame-0 extraction: the
+        // Director's bag, the reference lanes and the sampler chain are upstream and stay
+        // byte-identical. Where a baseline leaf already exists (`faceRefine` writes `B7` and
+        // the gate), the leg goes between the final image and the gate, so the saver — and the
+        // channel-facing output — is the RTX product and the `_original` leaf stays the
+        // pre-post frame, exactly the precedent the refine pass sets.
+        let gated = graph.get("PG").is_some();
+        let source = if gated {
+            graph["PG"]["inputs"]["image"].take()
+        } else {
+            graph["7"]["inputs"]["images"].take()
+        };
+        let processed = crate::jobs_video_post::chain(graph, source, &json!({"rtx": rtx}));
+        if gated {
+            graph["PG"]["inputs"]["image"] = processed;
+        } else {
+            graph["7"]["inputs"]["images"] = processed;
+        }
     }
     Ok(())
 }
@@ -1817,7 +2640,7 @@ fn h3_refmod_still(graph: &mut Value, i: &Value, h: &Value) -> Result<(), String
         return Err("MiniMax H3 edits need a canvas on its 32 px grid".into());
     }
     let source = i["inputImage"].as_str().unwrap_or_default();
-    if source.contains(" [output]") {
+    if source.contains(" [output]") || source.ends_with(TEMP_SUFFIX) {
         return Err(
             "A RefMod still edits an uploaded picture: the Director's timeline names input-relative files"
                 .into(),
@@ -1850,6 +2673,18 @@ fn h3_refmod_still(graph: &mut Value, i: &Value, h: &Value) -> Result<(), String
     let clip = graph["2"]["inputs"]["clip"].clone();
     let vae = graph["6"]["inputs"]["vae"].clone();
     graph["AV"] = json!({"class_type":"VAELoader","inputs":{"vae_name":h["audioVae"]}});
+    // The Dial Rack rides the still arm's model chain exactly where the video arm rides
+    // it: between the model load and the Director (the rack steers the model the
+    // Director loads its references onto). Active rows only — a still row cannot carry
+    // a time curve (`jobs_video::validate_still_dials` refuses them; there is no clip
+    // clock), so the emitted rows are `{dial, strength}` and the curve machinery never
+    // fires. A row without active rack rows compiles byte-identical to before the leg.
+    let model = if let Some(rack) = crate::jobs_video::still_dial_rack(i) {
+        graph["DR"] = json!({"class_type":"MAIDialRack","inputs":{"model":model,"rack":rack}});
+        json!(["DR", 0])
+    } else {
+        model
+    };
     // The Director encodes its own references and the picture arrives as a timeline file, so the text
     // encoders, the source encode and the plain still chain all leave the graph.
     for id in ["2", "3", "6", "8", "9", "X", "IS", "Y"] {
@@ -1904,6 +2739,7 @@ fn h3_refmod_still(graph: &mut Value, i: &Value, h: &Value) -> Result<(), String
             sampling.clone(),
             f,
             (clip.clone(), vae.clone()),
+            &[],
         );
         graph["FR"]["inputs"]["still_image"] = json!(true);
         refined
@@ -1949,6 +2785,25 @@ fn h3_refmod_still(graph: &mut Value, i: &Value, h: &Value) -> Result<(), String
     } else if let Some(picture) = refined {
         graph["PG"] = json!({"class_type":"DEAS_ImagePostprocessGate","inputs":{"baseline":["B7",0],"image":picture}});
         graph["7"]["inputs"]["images"] = json!(["PG", 0]);
+    }
+    if let Some(rtx) = i.get("rtxPost") {
+        // The same stage law as the plain still arm: the video arm's `PR` node through
+        // `jobs_video_post::chain`, downstream of the Director's own decode (the reference
+        // lanes, the timeline and the guide are upstream and stay byte-identical). Where the
+        // face/refine passes wrote the gate, the leg goes between the final image and the
+        // gate, so the saver is the RTX product and the `_original` leaf stays pre-post.
+        let gated = graph.get("PG").is_some();
+        let source = if gated {
+            graph["PG"]["inputs"]["image"].take()
+        } else {
+            graph["7"]["inputs"]["images"].take()
+        };
+        let processed = crate::jobs_video_post::chain(graph, source, &json!({"rtx": rtx}));
+        if gated {
+            graph["PG"]["inputs"]["image"] = processed;
+        } else {
+            graph["7"]["inputs"]["images"] = processed;
+        }
     }
     Ok(())
 }
@@ -2226,11 +3081,33 @@ fn listed(available: &[serde_json::Value], field: &str, name: &str) -> bool {
 
 const MASK_FOLDER: &str = "deas-masks";
 
-/// Only names `native_mask_upload` hands out: `deas-masks/<uuid>.png` (inpaint masks and flattened painted layers).
+/// ComfyUI's annotation for a file in its temp folder (`folder_paths.annotated_filepath`).
+pub(crate) const TEMP_SUFFIX: &str = " [temp]";
+
+/// Legal mask placements, both minted flat into `deas-masks/`: the stock
+/// `native_mask_upload` uuid form `<uuid>.png` (inpaint masks and flattened painted
+/// layers, and the Studio's per-run masks / editor composites which carry the
+/// ` [temp]` suffix) and the content-addressed form `<sha256>.png` PR12 decision 1
+/// adopts — the image rule's own law (`content_addressed_name` mints the lowercase-hex
+/// digest), so ten jobs reusing three masks are three files. This predicate IS the
+/// grammar: the compile wall, the queue door and the filter callers all consult it,
+/// and PR12 widened it here once so every wall widens in lockstep.
 pub(crate) fn mask_name(s: &str) -> bool {
-    s.strip_prefix("deas-masks/")
+    s.strip_suffix(TEMP_SUFFIX)
+        .unwrap_or(s)
+        .strip_prefix("deas-masks/")
         .and_then(|n| n.strip_suffix(".png"))
-        .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
+        .is_some_and(|id| (id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()) || sha256_hex(id))
+}
+
+/// True when `s` is 64 LOWERCASE hex digits: the sha256 law the content-addressed
+/// placement mints (`content_addressed_name`'s `{:x}` digest is lowercase, so the
+/// wall accepts only the minted form — uppercase and 63/65-digit stems refuse) and
+/// the one the mask ledger's `sha256` field is held to at the write.
+pub(crate) fn sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Option-node enum choice as listed (`pytorch attention`, `sageattn_qk_int8_pv_fp8_cuda++`).
@@ -2398,6 +3275,43 @@ impl Jobs {
         // input off the card (the door mirrors this in `fill_plane::check_pairing_laws`).
         crate::jobs::check_input_canvas(input_root, &intent)?;
         let mut graph = compile(&intent)?;
+        // The full-path intent/graph an automatic activation replaced (restored below when the
+        // backend lacks the streamed post saver, which a backend restart installs).
+        let mut auto_full: Option<(Value, Value)> = None;
+        // P-02a automatic streaming-path activation (owner decision 2026-12-15): when the
+        // full-path host-memory estimate exceeds the RAM the OS currently reports as
+        // available, this job's bounded decode-to-encoder path activates itself. The
+        // explicit Stream H3 decode/export control and the DEAS_HOST_MEMORY_ADMISSION
+        // diagnostics stay; the decision and its numbers go to central Logs.
+        if let Some(message) = crate::host_memory::auto_bounded(
+            &graph,
+            &intent,
+            &roots,
+            crate::host_memory::headroom(),
+        ) {
+            let mut bounded_intent = intent.clone();
+            bounded_intent["streamDecode"] = json!(true);
+            match compile(&bounded_intent) {
+                Ok(bounded_graph) => {
+                    auto_full = Some((
+                        std::mem::replace(&mut intent, bounded_intent),
+                        std::mem::replace(&mut graph, bounded_graph),
+                    ));
+                    crate::logs::push(crate::logs::Source::Deas, &message);
+                }
+                Err(error) => {
+                    // The candidate rules mirror the streamDecode validation, so this should
+                    // not happen; keep the full path and log the reason instead of running
+                    // a different graph than the estimate was made for.
+                    crate::logs::push(
+                        crate::logs::Source::Deas,
+                        &format!(
+                            "HOST_MEMORY: bounded auto-enable was refused by compile ({error}); the full path stays"
+                        ),
+                    );
+                }
+            }
+        }
         let id = uuid::Uuid::new_v4().to_string();
         {
             let mut session = self.lock()?;
@@ -2417,6 +3331,21 @@ impl Jobs {
             let prerequisites =
                 crate::recipe_prerequisites::recipe_prerequisites(base.to_string(), None).await?;
             let allow = &prerequisites["allowlist"];
+            if let Some((full_intent, full_graph)) = auto_full.take() {
+                let saver = crate::jobs_video_post::POST_STREAM_SAVER;
+                if graph["7"]["class_type"] == saver
+                    && !allow["nodes"]
+                        .as_array()
+                        .is_some_and(|n| n.contains(&json!(saver)))
+                {
+                    intent = full_intent;
+                    graph = full_graph;
+                    crate::logs::push(
+                        crate::logs::Source::Deas,
+                        "HOST_MEMORY: the streamed post-processing saver is not installed on this backend yet (a backend restart installs it); this job keeps the full path",
+                    );
+                }
+            }
             if intent["videoPost"]["derope"]["keepBackground"] == true
                 && allow["deropeKeepBackground"] != true
             {
@@ -2469,6 +3398,7 @@ impl Jobs {
             if video
                 && intent["streamDecode"] != true
                 && !crate::jobs_video_post::is_enhance(&intent)
+                && !crate::jobs_clip_refine::is_clip_refine(&intent)
                 && (intent.get("videoPost").is_some() || intent.get("faceRefine").is_some() || intent.get("latentUpscale").is_some())
                 && !allow["nodes"].as_array().is_some_and(|n| n.contains(&json!("DEAS_VideoPostprocessGate")))
             {
@@ -2493,6 +3423,14 @@ impl Jobs {
                 if !listed("DaSiWa_RelayVSRMemorySaver") {
                     crate::jobs_video_post::drop_relay_memory_saver(&mut graph);
                 }
+            }
+            // Pre-stage RAM reserve before whole-video allocations, only on backends with the adapter.
+            if video
+                && allow["nodes"]
+                    .as_array()
+                    .is_some_and(|n| n.contains(&json!(crate::ram_reserve::NODE)))
+            {
+                crate::ram_reserve::apply(&mut graph, &intent);
             }
             let music = crate::jobs_music::is_music(&intent);
             let sam3_video = crate::jobs_sam3_video::is_video_mask(&intent);
@@ -3353,7 +4291,10 @@ pub(crate) fn job_outputs(entry: &Value, graph: &Value) -> Result<Vec<Value>, St
         Some(
             "DaSiWa_EnhancedVideoCombine"
                 | "DEAS_H3StreamVideoSave"
+                | "DEAS_LTXStreamVideoSave"
+                | "DEAS_WanStreamVideoSave"
                 | "DEAS_H3FaceRefineStreamSave"
+                | "DEAS_VideoPostStreamSave"
         )
     ) {
         for outputs in [&mut final_outputs, &mut originals] {
@@ -3553,6 +4494,7 @@ async fn poll_present(job: &mut Job) -> Result<bool, String> {
                     job.transition = Some(transition_output(entry)?);
                     job.state = "succeeded";
                     job.error = None;
+                    maybe_free_after_render(&job.plan.base);
                     return Ok(true);
                 }
                 let images = job_outputs(entry, &job.plan.graph)?;
@@ -3568,7 +4510,10 @@ async fn poll_present(job: &mut Job) -> Result<bool, String> {
                                     Some(
                                         "DaSiWa_EnhancedVideoCombine"
                                             | "DEAS_H3StreamVideoSave"
+                                            | "DEAS_LTXStreamVideoSave"
+                                            | "DEAS_WanStreamVideoSave"
                                             | "DEAS_H3FaceRefineStreamSave"
+                                            | "DEAS_VideoPostStreamSave"
                                     )
                                 ) || o["format"]
                                     .as_str()
@@ -3584,6 +4529,7 @@ async fn poll_present(job: &mut Job) -> Result<bool, String> {
                 job.outputs = images;
                 job.state = "succeeded";
                 job.error = None;
+                maybe_free_after_render(&job.plan.base);
                 return Ok(true);
             }
             Some("success") => {}
@@ -3658,13 +4604,39 @@ pub fn native_job_current(state: tauri::State<'_, Jobs>) -> Result<Value, String
     state.current()
 }
 
-/// Store an inpaint mask PNG drawn in the app in the backend's input folder (ComfyUI `upload/image`) under a fresh name.
+/// Store a per-run PNG the app produced (inpaint mask, flattened painted layer, edited composite, an
+/// Auto Refine pass source) in the backend's TEMP folder under a fresh name and answer
+/// `deas-masks/<uuid>.png [temp]`. Only user-picked files belong in the input folder (as in ComfyUI,
+/// where generated scratch goes to temp); ComfyUI clears its temp folder when it starts. `input: true`
+/// keeps the input-folder placement for a reader that resolves input-relative names only (the H3
+/// Director's timeline in a RefMod still).
 #[tauri::command]
-pub async fn native_mask_upload(base_url: String, png: Vec<u8>) -> Result<String, String> {
+pub async fn native_mask_upload(
+    base_url: String,
+    png: Vec<u8>,
+    input: Option<bool>,
+) -> Result<String, String> {
+    if input == Some(true) {
+        return input_mask_upload(base_url, png).await;
+    }
+    check_mask_png(&png)?;
+    upload(&base_url, "temp", MASK_FOLDER, "", "png", png)
+        .await
+        .map(|name| format!("{name}{TEMP_SUFFIX}"))
+}
+
+/// The Agent API's explicit mask upload: an uploaded file the caller names later, so it stays in
+/// the input plane (`deas-masks/<uuid>.png`) where the agent inventory lists it.
+pub(crate) async fn input_mask_upload(base_url: String, png: Vec<u8>) -> Result<String, String> {
+    check_mask_png(&png)?;
+    upload(&base_url, "input", MASK_FOLDER, "", "png", png).await
+}
+
+fn check_mask_png(png: &[u8]) -> Result<(), String> {
     if png.len() > 64 << 20 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("Mask must be a PNG of at most 64 MiB".into());
     }
-    upload(&base_url, MASK_FOLDER, "", "png", png).await
+    Ok(())
 }
 
 const INPUT_FOLDER: &str = "deas-inputs";
@@ -4001,7 +4973,7 @@ pub(crate) async fn upload_input(
         return Err("Reference exceeds upload size limit".into());
     }
     if kind == "video" {
-        upload(base_url, "", "deas-input-", ext, bytes).await
+        upload(base_url, "input", "", "deas-input-", ext, bytes).await
     } else {
         let name = content_addressed_name(&bytes, ext);
         let (name, folder) = upload_scoped(base_url, bytes, ext, INPUT_FOLDER, &name).await?;
@@ -4058,6 +5030,7 @@ fn content_addressed_name(bytes: &[u8], ext: &str) -> String {
 
 async fn upload(
     base_url: &str,
+    kind: &str,
     folder: &str,
     prefix: &str,
     ext: &str,
@@ -4069,7 +5042,7 @@ async fn upload(
     let mut body = Vec::with_capacity(bytes.len() + 512);
     for (field, value) in [
         ("subfolder", folder),
-        ("type", "input"),
+        ("type", kind),
         ("overwrite", "false"),
     ] {
         body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n").as_bytes());
@@ -4110,7 +5083,13 @@ async fn upload(
         bytes.extend_from_slice(&chunk);
     }
     let value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-    if !status.is_success() || value["name"] != name.as_str() || value["subfolder"] != folder {
+    if !status.is_success()
+        || value["name"] != name.as_str()
+        || value["subfolder"] != folder
+        || value["type"]
+            .as_str()
+            .is_some_and(|answered| answered != kind)
+    {
         // A cap the pre-flight could not see (an endpoint that hides or changed --max-upload-size, #92).
         if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
             return Err(too_large_error(request_bytes, None));
@@ -4389,6 +5368,14 @@ async fn read_continuity_session(
             // out of the row when the pack did not report one, so older listings keep the shape the UI already knows.
             if let Some(family) = c["mode_family"].as_str().filter(|m| ["fl2va", "ref2va"].contains(m)) {
                 clip["modeFamily"] = json!(family);
+            }
+            // What *Refine a saved clip* needs to name the clip and rebuild its text.
+            if ["width", "height"].iter().all(|k| h3_video_edge(&c[*k])) {
+                clip["width"] = c["width"].clone();
+                clip["height"] = c["height"].clone();
+            }
+            if let Some(prompt) = c["prompt"].as_str().filter(|p| p.encode_utf16().count() <= 16384) {
+                clip["prompt"] = json!(prompt);
             }
             // ClipStore lists provenance at the clip root; its clip_id is the backend's VAE cache identity.
             let provenance = &c["provenance"];

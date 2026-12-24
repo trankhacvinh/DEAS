@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[path = "media_export_replace.rs"]
 mod replace;
@@ -186,7 +187,9 @@ fn strip_png(b: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Drops APP1 (EXIF/XMP), APP13 (IPTC) and COM; APP0/APP2 ICC/APP14 and image data stay byte-identical.
+/// Drops APP1 (EXIF/XMP), APP13 (IPTC), COM and the multi-picture index (APP2 MPF), wherever they stand — also between the scans of
+/// a progressive picture — and everything after the end of the picture (appended previews, motion clips or text). APP0/APP2
+/// ICC/APP14 and image data stay byte-identical.
 fn strip_jpeg(b: &[u8]) -> Result<Vec<u8>, String> {
     if !b.starts_with(&[0xFF, 0xD8]) {
         return Err("The file is not a JPEG picture".into());
@@ -201,9 +204,8 @@ fn strip_jpeg(b: &[u8]) -> Result<Vec<u8>, String> {
         match marker {
             // Fill byte before a marker.
             0xFF => at += 1,
-            // shortcut: everything from the first scan on is copied verbatim; encoders write metadata before SOS, strip later segments if a file proves otherwise.
-            0xDA | 0xD9 => {
-                out.extend_from_slice(&b[at..]);
+            0xD9 => {
+                out.extend_from_slice(&b[at..at + 2]);
                 return Ok(out);
             }
             0x01 | 0xD0..=0xD7 => {
@@ -217,10 +219,20 @@ fn strip_jpeg(b: &[u8]) -> Result<Vec<u8>, String> {
                     return Err(BAD_PICTURE.into());
                 }
                 let segment = b.get(at..at + 2 + len).ok_or(BAD_PICTURE)?;
-                if !matches!(marker, 0xE1 | 0xED | 0xFE) {
+                let index = marker == 0xE2 && segment[4..].starts_with(b"MPF\0");
+                if !matches!(marker, 0xE1 | 0xED | 0xFE) && !index {
                     out.extend_from_slice(segment);
                 }
                 at += segment.len();
+                if marker == 0xDA {
+                    // Coded data runs to the next real marker: FF00 is a data byte, FFD0-D7 a restart inside the scan.
+                    let end = b[at..]
+                        .windows(2)
+                        .position(|w| w[0] == 0xFF && !matches!(w[1], 0x00 | 0xD0..=0xD7 | 0xFF))
+                        .ok_or(BAD_PICTURE)?;
+                    out.extend_from_slice(&b[at..at + end]);
+                    at += end;
+                }
             }
         }
     }
@@ -257,7 +269,49 @@ fn strip_webp(b: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Stream-copy remux: no re-encode, container/stream/chapter metadata dropped.
+/// How long a stream copy may take: a minute plus a second per MiB, so only a hang or a dead drive ever reaches it.
+fn remux_limit(source: &Path) -> Duration {
+    let size = std::fs::metadata(source).map_or(0, |m| m.len());
+    Duration::from_secs(60 + size / (1024 * 1024))
+}
+
+/// Runs a tool to its end or the deadline (then it is killed): its success and error text, or `None` for the deadline.
+fn run_until(command: &mut Command, limit: Duration) -> std::io::Result<Option<(bool, String)>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pipe = child.stderr.take();
+    // Read while it runs: a full pipe would stall the tool.
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut text);
+        }
+        text
+    });
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                result?;
+                break None;
+            }
+        }
+    };
+    let text = reader.join().unwrap_or_default();
+    Ok(status.map(|s| (s.success(), String::from_utf8_lossy(&text).into_owned())))
+}
+
+/// Stream-copy remux: no re-encode; only picture, sound and subtitle streams, without container, stream or chapter metadata.
+/// Attached files, cover pictures (which bring their own metadata along) and data tracks (timecode, position) are left out.
 pub(crate) fn remux(source: &Path, target: &Path) -> Result<(), String> {
     let mut command = Command::new("ffmpeg");
     command
@@ -265,7 +319,11 @@ pub(crate) fn remux(source: &Path, target: &Path) -> Result<(), String> {
         .arg(dunce::simplified(source))
         .args([
             "-map",
-            "0",
+            "0:V?",
+            "-map",
+            "0:a?",
+            "-map",
+            "0:s?",
             "-map_metadata",
             "-1",
             "-map_chapters",
@@ -276,31 +334,169 @@ pub(crate) fn remux(source: &Path, target: &Path) -> Result<(), String> {
             "+bitexact",
             "-y",
         ])
-        .arg(target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
+        .arg(target);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(crate::win::CREATE_NO_WINDOW);
     }
-    // shortcut: no deadline; a stream copy is bounded by the source size, add run_tool's timeout if a hang is reported.
-    let output = command.output().map_err(|e| {
+    let done = run_until(&mut command, remux_limit(source)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "Install FFmpeg and make it available on PATH, then restart DEAS"
         } else {
             "Cannot start FFmpeg"
         }
     })?;
-    if output.status.success() {
+    let Some((success, text)) = done else {
+        return Err("FFmpeg did not finish the clean copy in time; nothing was exported".into());
+    };
+    if success {
         return Ok(());
     }
-    let text = String::from_utf8_lossy(&output.stderr);
     let text = text.trim();
     let tail = &text[text.floor_char_boundary(text.len().saturating_sub(600))..];
     Err(format!(
         "FFmpeg could not remux this file without metadata: {tail}"
     ))
+}
+
+/// Upper bound of one batch export; matches the Media selection limit.
+const MAX_BATCH: usize = 500;
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanExportItem {
+    pub source: String,
+    pub path: String,
+    pub size: u64,
+}
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanExportFailure {
+    pub source: String,
+    pub error: String,
+}
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanExportBatch {
+    pub folder: String,
+    pub exported: Vec<CleanExportItem>,
+    pub failed: Vec<CleanExportFailure>,
+}
+
+/// First unused `<stem>-clean[-N].<ext>` in `folder`. The no-replace publish still refuses a name taken in between.
+fn free_clean_name(folder: &Path, source: &Path, ext: &str) -> Result<String, String> {
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("DEAS-output");
+    (1..=999)
+        .map(|n| match n {
+            1 => format!("{stem}-clean.{ext}"),
+            _ => format!("{stem}-clean-{n}.{ext}"),
+        })
+        .find(|name| std::fs::symlink_metadata(folder.join(name)).is_err())
+        .ok_or_else(|| "Cannot find an unused export filename".into())
+}
+
+/// One clean copy of an owned output into `folder` under a fresh name; never replaces anything.
+pub(crate) fn export_clean_into(
+    root: &Path,
+    source: &Path,
+    folder: &Path,
+) -> Result<CleanExport, String> {
+    let (_, ext) = owned_source(root, source)?;
+    let folder = std::fs::canonicalize(folder).map_err(|_| "The export folder is unavailable")?;
+    let name = free_clean_name(&folder, source, &ext)?;
+    export_clean_confirmed(root, source, Some(&folder.join(name)), None)?
+        .ok_or_else(|| "Nothing was exported".into())
+}
+
+/// Bounded, de-duplicated source list; every path is re-validated per file during the export.
+fn batch_sources(paths: Vec<String>) -> Result<Vec<String>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<String> = paths
+        .into_iter()
+        .filter(|p| seen.insert(p.clone()))
+        .collect();
+    if unique.is_empty() || unique.len() > MAX_BATCH {
+        return Err(format!("Select 1 to {MAX_BATCH} files to export"));
+    }
+    Ok(unique)
+}
+
+/// Export many owned outputs without metadata into one folder chosen in the native folder dialog.
+/// `None` means the dialog was cancelled; per-file problems are reported, not fatal.
+#[tauri::command]
+pub async fn native_media_export_clean_many(
+    paths: Vec<String>,
+    title: String,
+    engine: tauri::State<'_, crate::install::Engine>,
+    operations: tauri::State<'_, crate::FolderOperations>,
+) -> Result<Option<CleanExportBatch>, String> {
+    if title.chars().count() > 240 || title.chars().any(char::is_control) {
+        return Err("Invalid folder dialog title".into());
+    }
+    let sources = batch_sources(paths)?;
+    let root = crate::media::star::output_root(&engine)?;
+    // Refuse before showing a dialog the user could not use; mixed selections report per file.
+    let checks: Vec<_> = sources
+        .iter()
+        .map(|p| owned_source(&root, Path::new(p)))
+        .collect();
+    if checks.iter().all(Result::is_err) {
+        return Err(checks.into_iter().find_map(Result::err).unwrap_or_default());
+    }
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .set_can_create_directories(true)
+        .pick_folder()
+        .await
+    else {
+        crate::logs::push(
+            crate::logs::Source::Deas,
+            "INFO: Media operation=export-clean-many cancelled",
+        );
+        return Ok(None);
+    };
+    let folder = folder.path().to_path_buf();
+    // Each file holds the folder-operation guard on its own, so a long batch never starves other media operations.
+    let batch = tokio::task::block_in_place(|| {
+        let mut batch = CleanExportBatch {
+            folder: folder.to_string_lossy().into_owned(),
+            exported: Vec::new(),
+            failed: Vec::new(),
+        };
+        for source in sources {
+            let result = operations
+                .enter()
+                .and_then(|_guard| export_clean_into(&root, Path::new(&source), &folder));
+            match result {
+                Ok(done) => batch.exported.push(CleanExportItem {
+                    source,
+                    path: done.path,
+                    size: done.size,
+                }),
+                Err(error) => batch.failed.push(CleanExportFailure { source, error }),
+            }
+        }
+        batch
+    });
+    crate::logs::push(
+        crate::logs::Source::Deas,
+        &format!(
+            "{}: Media operation=export-clean-many exported={} failed={}",
+            if batch.failed.is_empty() {
+                "INFO"
+            } else {
+                "WARN"
+            },
+            batch.exported.len(),
+            batch.failed.len()
+        ),
+    );
+    Ok(Some(batch))
 }
 
 #[tauri::command]

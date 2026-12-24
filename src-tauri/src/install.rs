@@ -15,17 +15,47 @@ use tokio::{
     process::Command,
 };
 
+// uv pins per platform (owner decision 2026-12-14, B-13a option A). Linux moves to
+// the current 0.13.15 (command-shape probe green); the Windows line stays on its
+// proven pins: x86_64 on 0.8.22 because uv 0.13.x creates an NTFS-junction
+// minor-version link on its download path and Windows refuses that junction in
+// certain environments (os error 448 "untrusted mount point", astral-sh/uv#19616
+// open, spans 0.12.x-0.13.x; reproduced on the Windows test host with 0.13.8 and
+// 0.13.15 on 2026-12-14 — 0.8.22 has no link step and provisions fine there and on
+// the owner's environment). Windows ARM64 stays on 0.13.8 — the floor for native
+// `cpython-3.12-windows-aarch64-none` resolution (no lower uv provisions it) — and
+// carries the same 448-class risk until upstream fixes it or a DEAS delete-and-retry
+// fallback lands (PLAN B-13a; mechanism proven on the test host, not yet scheduled).
+// Digests are the release assets' own .sha256 files, verified against the downloaded
+// assets on 2026-12-14. uv 0.13.0 changed the default stable Python to 3.15; every
+// DEAS uv invocation pins 3.12 explicitly (`python install`, `venv`, the audio
+// runtime), so that default never applies.
+#[cfg(not(windows))]
+const UV_VERSION: &str = "0.13.15";
 #[cfg(not(windows))]
 const UV_URL: &str =
-    "https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-unknown-linux-gnu.tar.gz";
+    "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz";
 #[cfg(not(windows))]
-const UV_SHA: &str = "741ff1f5742c5a4a25d2f829e8395355e43f7a5ae2ebc6368e9ae2df0efb69cf";
+const UV_SHA: &str = "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab";
 // Digest from the release asset uv-x86_64-pc-windows-msvc.zip.sha256 (0.8.22).
-#[cfg(windows)]
+#[cfg(all(windows, not(target_arch = "aarch64")))]
+const UV_VERSION: &str = "0.8.22";
+#[cfg(all(windows, not(target_arch = "aarch64")))]
 const UV_URL: &str =
     "https://github.com/astral-sh/uv/releases/download/0.8.22/uv-x86_64-pc-windows-msvc.zip";
-#[cfg(windows)]
+#[cfg(all(windows, not(target_arch = "aarch64")))]
 const UV_SHA: &str = "5049375aa2a5162f132b2c1cb992e25d42d47d934cab8c174dbe6f60973dcc12";
+// Windows ARM64 needs uv >= 0.13.8 so `uv python install 3.12` downloads native
+// `cpython-3.12-windows-aarch64-none` instead of falling back to `windows-x86_64`
+// (which cannot resolve `win_arm64` CUDA Torch wheels).
+// Digest from the release asset uv-aarch64-pc-windows-msvc.zip.sha256 (0.13.8).
+#[cfg(all(windows, target_arch = "aarch64"))]
+const UV_VERSION: &str = "0.13.8";
+#[cfg(all(windows, target_arch = "aarch64"))]
+const UV_URL: &str =
+    "https://github.com/astral-sh/uv/releases/download/0.13.8/uv-aarch64-pc-windows-msvc.zip";
+#[cfg(all(windows, target_arch = "aarch64"))]
+const UV_SHA: &str = "59e6d919bed1f72035e622a7c930058f08a8931c4c78ceaf9f56e7fb74dd2c48";
 const UV_STALL: Duration = Duration::from_secs(60);
 const UNFINISHED_INSTALL: &str = "This folder holds an unfinished DEAS installation: an earlier install failed or was cancelled. DEAS never deletes or reuses it: choose a new directory (you may delete this one yourself).";
 pub(crate) const VENV_BIN: &str = if cfg!(windows) {
@@ -49,12 +79,14 @@ const HYPERFLOW_REVISION: &str = "356649c32dca9a1dd46608d530ccb5e025fb338d";
 // Optional Dial Rack pack for the experimental MiniMax H3 dials (docs/DIALS.md). The pin is a commit of
 // matlowai/ComfyUI-Dials; to control updates, fork that repository and point both constants at the fork.
 const DIALS: &str = "https://github.com/matlowai/ComfyUI-Dials.git";
-const DIALS_REVISION: &str = "9a6b474b3ecd53190ae6cd84c01e3a5605ab36f3";
-/// Triton build for Windows matching the CUDA 13 Torch 2.14 profile (Linux wheels pull `triton~=3.8.0`
-/// through Torch itself). Needed by Torch Compile's inductor backend and Triton-based nodes.
-const WINDOWS_TRITON: &str = "triton-windows==3.8.0.post29";
+const DIALS_REVISION: &str = "5984e0865fa1e989c4791012042fb8a9d0b720b7";
+/// Triton build for Windows matching the CUDA 13 Torch 2.15 profiles — x86_64 (cu134) and
+/// ARM64 (cu135): Triton 3.9 <-> Torch 2.15 is the officially guaranteed pairing (triton-windows
+/// release notes), and PyPI ships win_amd64 + win_arm64 wheels. Linux wheels pull `triton~=3.9.0`
+/// through Torch itself. Needed by Torch Compile's inductor backend and Triton-based nodes.
+const WINDOWS_TRITON: &str = "triton-windows==3.9.0.post30";
 const KJNODES: &str = "https://github.com/kijai/ComfyUI-KJNodes.git";
-const KJNODES_REVISION: &str = "d3cfe21625e5170126ce06fbfcfe1d88108688c3";
+const KJNODES_REVISION: &str = "01cec8f4519e35fdbd4f3e40c8e72bcf3fe692db";
 #[path = "install_torch.rs"]
 pub(crate) mod torch_profile;
 /// Re-exported so backend commands can name the GPU types in their signatures.
@@ -73,11 +105,21 @@ pub struct BackendGpus {
 /// AVX-512 and fail on most desktop CPUs with *Windows Error 0xc000001d* (illegal instruction) or
 /// SIGILL; e.g. cu130 0.3.29, 0.3.32–0.3.35 (Windows) and 0.3.37 do, 0.3.36 does not. Re-check
 /// the disassembly of every wheel (Windows and Linux) before moving a pin.
+/// 2026-12-14 re-check (B-13d, 8 binaries: cpu/vulkan x 0.3.36/0.3.38 x Windows/Linux): the
+/// 0.3.38 cpu win_amd64 `ggml-cpu.dll` carries 8538 AVX-512 (zmm) references while every other
+/// candidate has zero — cpu stays 0.3.36 (the pin is per-family; the clean Linux build cannot
+/// split it without a platform dimension). vulkan 0.3.38 is clean on both platforms and moves.
+/// cu121/cu130 publish no 0.3.38 wheels at all. Linux 0.3.38 cpu passed the fp16 round-trip
+/// probe; the Windows test host CPU is AVX-512-capable, so a functional illegal-instruction
+/// reproduction is inconclusive there — the baseline comparison is the evidence.
+/// The cu130 entry covers every CUDA 13.x Torch profile: abtelen publishes no cu134 family
+/// (B-14 keeps x86_64 on torch 2.15.0+cu134), and CUDA 13.x wheels are minor-version
+/// compatible, so llama_family maps all 13.x profiles to cu130.
 const LLAMA_PINS: [(&str, &str); 4] = [
     ("cpu", "llama-cpp-python==0.3.36"),
     ("cu121", "llama-cpp-python==0.3.37"),
     ("cu130", "llama-cpp-python==0.3.36"),
-    ("vulkan", "llama-cpp-python==0.3.36"),
+    ("vulkan", "llama-cpp-python==0.3.38"),
 ];
 /// Executes ggml-cpu's vectorized fp16 conversion without loading CUDA or a model: a library built
 /// for instructions this CPU lacks fails here (Windows: OSError illegal instruction; Linux: SIGILL)
@@ -123,6 +165,7 @@ const MAX_LOGS: usize = 300;
 const FRAMEWORK_PROBE: &str = r#"import json,sys,os
 p=json.loads(sys.argv[2]); h=json.loads(sys.argv[3]); backend=sys.argv[4] if len(sys.argv)>4 else 'nvidia'
 if h and h['uuid'].startswith('GPU-'): os.environ['CUDA_VISIBLE_DEVICES']=h['uuid']
+if backend=='amd': os.environ['HIP_VISIBLE_DEVICES']='0'
 import torch,torchvision,torchaudio
 assert sys.version_info[:2]==(3,12)
 assert sys.prefix!=sys.base_prefix
@@ -130,15 +173,15 @@ assert os.path.normcase(os.path.commonpath([sys.base_prefix,sys.argv[1]]))==os.p
 for module,spec in zip([torch,torchvision,torchaudio],p['packages']):
     expected=spec.split('==')[1]
     family=p['indexUrl'].rsplit('/',1)[-1]
-    if family: expected += '+' + family
+    if family and '+' not in expected: expected += '+' + family
     assert module.__version__==expected, (module.__version__,expected)
 metadata={'python':sys.version,'basePrefix':sys.base_prefix,'torch':torch.__version__,'torchvision':torchvision.__version__,'torchaudio':torchaudio.__version__,'cuda':torch.version.cuda,'generationReady':False}
 if backend=='amd':
     assert torch.version.hip, 'ROCm torch expected'
-    assert torch.cuda.is_available(), 'HIP unavailable; check amdgpu driver, /dev/kfd and render group membership'
+    assert torch.cuda.is_available(), 'HIP unavailable; Linux: check amdgpu driver, /dev/kfd and render group membership; Windows: update the AMD Adrenalin driver'
     props=torch.cuda.get_device_properties(0)
     arch=getattr(props,'gcnArchName','').split(':')[0]
-    assert arch==h['computeCapability'], ('GPU target changed; re-plan', arch, h['computeCapability'])
+    assert arch==h['computeCapability'], ('HIP device 0 is not the planned GPU (another AMD GPU may enumerate first); disable it or re-plan', arch, h['computeCapability'])
     x=torch.ones((2,2),device='cuda'); y=x@x
     torch.cuda.synchronize()
     assert bool(torch.isfinite(y).all().item() and (y==2).all().item())
@@ -430,6 +473,14 @@ impl Engine {
             .approved
             .as_ref()
             .map(|a| a.plan().clone())
+    }
+    /// The environment root the maintenance actions (update, documentation
+    /// refresh) write to: the open environment when the backend is active,
+    /// otherwise the last prepared plan (issue #113).
+    pub fn environment_root(&self) -> Result<PathBuf, String> {
+        let g = lock(&self.inner);
+        let plan = self.maintenance_plan(&g)?;
+        Ok(Path::new(&plan.request.storage_path).to_path_buf())
     }
     pub fn shutdown_backend(&self) {
         self.backend.stop();
@@ -782,7 +833,7 @@ impl Engine {
             || uuid::Uuid::parse_str(&plan.id).is_err()
             || !plan.can_execute
             || !plan.unsupported_options.is_empty()
-            || !matches!(plan.request.backend, Backend::Cpu | Backend::Nvidia)
+            || !executable_backend(&plan.request.backend)
             || plan.request.features.iter().any(|id| {
                 !["installer", "director", "forge", "refmods", "continuity"].contains(&id.as_str())
             })
@@ -859,7 +910,15 @@ impl Engine {
         let mut torch = None;
         let mut warnings = vec!["New environment only. Downloads Python, selected pinned Torch and selected source dependencies; may require several GB. No models, launch, API readiness or generation verification. Failed/cancelled partial directories are retained, never wiped.".into(),"ComfyUI branches/tags and selected nodepack main are fetched at execution time; final Git revisions are recorded. Dependency installation executes upstream package build code inside the managed environment.".into()];
         match request.backend {
-            Backend::Cpu => torch = Some(torch_profile::cpu()),
+            Backend::Cpu => {
+                // Upstream publishes no win_arm64 CPU torchaudio wheel, so the CPU
+                // baseline cannot be provisioned there; NVIDIA is the only ARM64 path.
+                if cfg!(all(windows, target_arch = "aarch64")) {
+                    unsupported.push("backend:Cpu (upstream PyTorch publishes no win_arm64 CPU torchaudio wheel; use NVIDIA backend on Windows ARM64)".into());
+                } else {
+                    torch = Some(torch_profile::cpu());
+                }
+            }
             Backend::Nvidia => match torch_profile::probe_all() {
                 Ok(gpus) if gpus.len() == 1 => {
                     let found = gpus.into_iter().next().unwrap();
@@ -886,9 +945,13 @@ impl Engine {
                 },
                 Err(error) => unsupported.push(error),
             },
+            // Linux discovers through lspci/amdgpu, Windows x86_64 through DXGI (docs/PLAN.md B-02, B-10).
             Backend::Amd => {
-                if !cfg!(target_os = "linux") {
-                    unsupported.push("backend:Amd (ROCm provisioning is Linux-only until Windows AMD runtime acceptance exists; see docs/PLAN.md 4.8)".into());
+                if cfg!(all(windows, target_arch = "aarch64")) {
+                    unsupported.push(
+                        "backend:Amd (AMD publishes no win_arm64 ROCm wheels; use NVIDIA backend on Windows ARM64)"
+                            .into(),
+                    );
                 } else {
                     match crate::amd::probe_amd() {
                         Ok(found) => {
@@ -903,9 +966,11 @@ impl Engine {
                 "backend:Intel (no verified Intel path; the reference installer has none either — see docs/PLAN.md 4.8)".into(),
             ),
         }
-        if !(cfg!(any(target_os = "linux", windows)) && cfg!(target_arch = "x86_64")) {
+        if !((cfg!(target_os = "linux") && cfg!(target_arch = "x86_64"))
+            || (cfg!(windows) && cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))))
+        {
             unsupported.push(
-                "platform: only Linux/Windows x86_64 CPU/NVIDIA baseline plus Linux AMD is supported".into(),
+                "platform: only Linux/Windows x86_64 (CPU/NVIDIA/AMD) and Windows ARM64 (NVIDIA) are supported".into(),
             );
         }
         for (name, selected) in [
@@ -960,11 +1025,11 @@ impl Engine {
                 )
             },
         );
+        let uv_detail = format!(
+            "Download official uv {UV_VERSION} archive and verify embedded SHA-256 before extracting executable"
+        );
         for (id, detail) in [
-            (
-                "uv",
-                "Download official uv 0.8.22 archive and verify embedded SHA-256 before extracting executable",
-            ),
+            ("uv", uv_detail.as_str()),
             (
                 "python",
                 "Install managed Python 3.12 under target/runtime; no system Python or PATH changes",
@@ -1013,7 +1078,16 @@ impl Engine {
                     selected.index_url
                 );
                 let windows_nvidia = cfg!(windows) && matches!(request.backend, Backend::Nvidia);
-                if windows_nvidia && selected.cuda.as_deref() == Some("13.0") {
+                // Mirrors triton_package: the Windows Triton pin covers every CUDA 13.x
+                // profile whose Torch version has published triton-windows wheels.
+                if windows_nvidia
+                    && selected
+                        .cuda
+                        .as_deref()
+                        .is_some_and(|cuda| cuda.starts_with("13."))
+                    && (selected.packages[0].starts_with("torch==2.14.")
+                        || selected.packages[0].starts_with("torch==2.15."))
+                {
                     step.detail += &format!(", plus {WINDOWS_TRITON} from PyPI");
                 }
             }
@@ -1143,7 +1217,24 @@ impl Engine {
                     Backend::Amd => crate::amd::probe_amd()?,
                     _ => probe_planned(&plan)?,
                 };
-                plan.hardware = Some(refreshed_hardware(recorded, probed, &plan.request.backend)?);
+                let swapped = (probed.uuid != recorded.uuid).then(|| {
+                    format!(
+                        "{} ({}) -> {} ({})",
+                        recorded.name, recorded.uuid, probed.name, probed.uuid
+                    )
+                });
+                plan.hardware = Some(refreshed_hardware(
+                    recorded,
+                    probed,
+                    &plan.request.backend,
+                    plan.torch.as_ref(),
+                )?);
+                if let Some(swapped) = swapped {
+                    crate::logs::push(
+                        crate::logs::Source::Deas,
+                        &format!("INFO backend.gpu replaced: {swapped}; recorded by this reinstall/upgrade"),
+                    );
+                }
             }
         }
         let previous = g.approved.clone();
@@ -1389,6 +1480,42 @@ pub(crate) fn certifi_bundle(root: &Path) -> Option<PathBuf> {
         .fold(root.to_path_buf(), |path, part| path.join(part));
     bundle.is_file().then_some(bundle)
 }
+/// The repositories DEAS provisions into an environment — the only ones its isolated
+/// maintenance git may trust. A checkout owned by a *different* Windows account otherwise
+/// aborts every fetch/checkout with `dubious ownership` (git's cross-user guard), and the
+/// isolation law in `isolated` forbids reading a user gitconfig that could whitelist it.
+const GIT_SAFE_REPOS: [&str; 6] = [
+    "ComfyUI",
+    "ComfyUI/custom_nodes/ComfyUI-DaSiWa-Nodes",
+    "ComfyUI/custom_nodes/ComfyUI-GGUF",
+    "ComfyUI/custom_nodes/ComfyUI-HyperFlow-Flash",
+    "ComfyUI/custom_nodes/ComfyUI-Dials",
+    "ComfyUI/custom_nodes/ComfyUI-KJNodes",
+];
+/// Keeps the isolated git config in step with the provisioned repositories: the DEAS-owned
+/// `config/empty-gitconfig`, rewritten only when its bytes diverge. `safe.directory` entries
+/// are slash-separated on every platform (git's own repo-path form on Windows). Best effort:
+/// a failed write degrades to the previous `dubious ownership` refusal, never to a broken
+/// provisioning step, and an existing foreign content is replaced — the file is DEAS-managed.
+fn ensure_isolated_gitconfig(root: &Path) {
+    let mut config = String::from(
+        "# DEAS-managed isolated git config (provisioning/update children only).\n\
+         # Trust exactly the repositories DEAS provisions into this environment.\n[safe]\n",
+    );
+    for repo in GIT_SAFE_REPOS {
+        let path = root.join(repo).to_string_lossy().replace('\\', "/");
+        config.push_str(&format!("\tdirectory = {path}\n"));
+    }
+    let file = root.join("config").join("empty-gitconfig");
+    if std::fs::read_to_string(&file).is_ok_and(|current| current == config) {
+        return;
+    }
+    if let Some(parent) = file.parent() {
+        if std::fs::create_dir_all(parent).is_ok() {
+            let _ = write_owned_file(&file, config.as_bytes());
+        }
+    }
+}
 fn isolated(command: &mut Command, root: &Path) {
     // Keep only OS execution essentials. Remove inherited Python/pip/uv, proxies,
     // Git overrides and credentials so user configuration cannot redirect writes.
@@ -1432,6 +1559,7 @@ fn isolated(command: &mut Command, root: &Path) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_GLOBAL", root.join("config/empty-gitconfig"));
+    ensure_isolated_gitconfig(root);
     if cfg!(windows) {
         if let Some(bundle) = certifi_bundle(root) {
             command.env("SSL_CERT_FILE", bundle);
@@ -1497,6 +1625,38 @@ async fn run_with_timeout(
     cancel: &Arc<AtomicBool>,
     timeout: Duration,
 ) -> Result<String, String> {
+    run_with_env(program, args, cwd, root, inner, cancel, timeout, &[]).await
+}
+
+/// The same launch environment the owned backend adds on top of `isolated()` for this
+/// plan (Windows AMD: `amd::windows_launch_env`), so Verify runs HIP/rocBLAS under it.
+fn verify_env(
+    plan: &Plan,
+    root: &Path,
+    inner: &Arc<Mutex<Inner>>,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    match (&plan.hardware, &plan.request.backend) {
+        (Some(hardware), Backend::Amd) if cfg!(windows) => {
+            if let Err(e) = std::fs::create_dir_all(root.join("cache").join("tunableop")) {
+                log(inner, format!("WARN: cannot create cache/tunableop: {e}"));
+            }
+            crate::amd::windows_launch_env(root, &hardware.compute_capability)
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_with_env(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    root: &Path,
+    inner: &Arc<Mutex<Inner>>,
+    cancel: &Arc<AtomicBool>,
+    timeout: Duration,
+    extra_env: &[(&'static str, std::ffi::OsString)],
+) -> Result<String, String> {
     cancelled(cancel)?;
     let mut command = Command::new(program);
     command
@@ -1507,6 +1667,7 @@ async fn run_with_timeout(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     isolated(&mut command, root);
+    command.envs(extra_env.iter().map(|(k, v)| (k, v)));
     #[cfg(unix)]
     command.process_group(0);
     #[cfg(windows)]
@@ -2047,22 +2208,39 @@ fn preview_step() -> Step {
 }
 
 fn enable_preview_upgrade(plan: &mut Plan) {
-    if plan.preview_ref.is_none() {
+    // A stale pin (an older DEAS recorded another revision) must be bumped, not kept:
+    // provision() refuses any preview_ref other than the current pin.
+    if plan.preview_ref.as_deref() != Some(KJNODES_REVISION) {
         plan.preview_ref = Some(KJNODES_REVISION.into());
-        let index = plan
-            .steps
-            .iter()
-            .position(|s| s.id == "nodes" || s.id == "verify")
-            .unwrap_or(plan.steps.len());
-        plan.steps.insert(index, preview_step());
+        if !plan.steps.iter().any(|s| s.id == "preview") {
+            let index = plan
+                .steps
+                .iter()
+                .position(|s| s.id == "nodes" || s.id == "verify")
+                .unwrap_or(plan.steps.len());
+            plan.steps.insert(index, preview_step());
+        }
     }
+}
+
+/// A well-formed 40-hex pin other than the current one is an outdated install
+/// (repairable via the pin-repair preview); anything else is not a pin at all.
+fn stale_preview_pin(reference: &str) -> bool {
+    reference.len() == 40
+        && reference.bytes().all(|b| b.is_ascii_hexdigit())
+        && reference != KJNODES_REVISION
 }
 
 fn validate_preview_sources(node: &Path, reference: &str) -> Result<(), String> {
     let source: serde_json::Value =
         serde_json::from_str(include_str!("../kjnodes-source.json")).map_err(|e| e.to_string())?;
     if source["revision"] != reference {
-        return Err("Unsupported immutable ComfyUI-KJNodes revision".into());
+        return Err(if stale_preview_pin(reference) {
+            "ComfyUI-KJNodes install does not match its pinned revision; re-provision required"
+                .into()
+        } else {
+            "Unsupported immutable ComfyUI-KJNodes revision".into()
+        });
     }
     for (name, expected) in source["files"]
         .as_object()
@@ -2083,7 +2261,12 @@ fn validate_preview_install(plan: &Plan, root: &Path) -> Result<(), String> {
         return Ok(());
     };
     if reference != KJNODES_REVISION {
-        return Err("Unsupported immutable ComfyUI-KJNodes revision".into());
+        return Err(if stale_preview_pin(reference) {
+            "ComfyUI-KJNodes install does not match its pinned revision; re-provision required"
+                .into()
+        } else {
+            "Unsupported immutable ComfyUI-KJNodes revision".into()
+        });
     }
     let manifest: serde_json::Value = serde_json::from_slice(&crate::backend::read_owned(
         &root.join("deas-install.json"),
@@ -2122,24 +2305,43 @@ fn enable_gguf_upgrade(plan: &mut Plan) {
     }
 }
 
+/// Backends an installed environment may be reopened and launched with. Intel has no install path;
+/// AMD (Linux and Windows) is planned, provisioned and verified like NVIDIA (B-02, B-10).
+pub(crate) fn executable_backend(backend: &Backend) -> bool {
+    matches!(backend, Backend::Cpu | Backend::Nvidia | Backend::Amd)
+}
 /// The environment an update acts on: the checked open environment, else the last update's plan.
 /// GPU profiles that ship a usable Triton: CUDA 13 NVIDIA (Linux through Torch's own dependency,
 /// Windows through `WINDOWS_TRITON`) and Linux ROCm (AMD's Torch pulls its ROCm Triton). Pascal's
-/// CUDA 12.1 profile is excluded: Triton does not compile for compute capability 6.x.
+/// CUDA 12.1 profile is excluded: Triton does not compile for compute capability 6.x. Windows
+/// ROCm is excluded too: AMD's Windows Torch declares no Triton dependency and DEAS installs none
+/// (B-10), so Torch Compile and Triton-based nodes stay refused there.
 pub(crate) fn triton_expected(plan: &Plan) -> bool {
+    triton_expected_on(plan, cfg!(windows))
+}
+fn triton_expected_on(plan: &Plan, windows: bool) -> bool {
     match plan.request.backend {
-        Backend::Nvidia => plan.torch.as_ref().and_then(|t| t.cuda.as_deref()) == Some("13.0"),
-        Backend::Amd => true,
+        Backend::Nvidia => plan
+            .torch
+            .as_ref()
+            .and_then(|t| t.cuda.as_deref())
+            .is_some_and(|c| c.starts_with("13.")),
+        Backend::Amd => !windows,
         Backend::Cpu | Backend::Intel => false,
     }
 }
 /// The extra package that brings Triton to `plan`, if Torch does not already depend on it.
+/// PyPI ships `triton-windows==3.9.0.post30` wheels for both `win_amd64` and `win_arm64`;
+/// the x86_64 (cu134) and ARM64 (cu135) profiles are both Torch 2.15 — the officially
+/// guaranteed Triton 3.9 pairing — so both take the same pin. The 2.14 branch stays accepted
+/// for plans recorded before the B-14 alignment; they rebuild on the next install/upgrade.
 fn triton_package(plan: &Plan, windows: bool) -> Option<&'static str> {
     let torch = plan.torch.as_ref()?;
     (windows
         && matches!(plan.request.backend, Backend::Nvidia)
-        && torch.cuda.as_deref() == Some("13.0")
-        && torch.packages[0].starts_with("torch==2.14."))
+        && torch.cuda.as_deref().is_some_and(|c| c.starts_with("13."))
+        && (torch.packages[0].starts_with("torch==2.14.")
+            || torch.packages[0].starts_with("torch==2.15.")))
     .then_some(WINDOWS_TRITON)
 }
 /// Whether the environment's venv contains the `triton` package (file check only, nothing runs).
@@ -2179,9 +2381,10 @@ fn current_plan(g: &Inner) -> Result<Plan, String> {
             .ok_or_else(|| "No installed DEAS environment is open".into()),
     }
 }
-/// The visible GPU matching the plan's recorded UUID. `probe_all()` keeps a
-/// `CUDA_VISIBLE_DEVICES` pin; a missing match means the planned card disappeared
-/// from the host (or was disabled), so no other card is ever substituted silently.
+/// The visible GPU an explicit maintenance action runs against: the plan's recorded UUID, or
+/// after a card swap the single visible NVIDIA GPU (`planned_or_replacement`). `probe_all()`
+/// keeps a `CUDA_VISIBLE_DEVICES` pin; with several cards and the planned one gone nothing is
+/// guessed. Callers gate the card's Torch profile (`refreshed_hardware`, `newer`).
 fn probe_planned(plan: &Plan) -> Result<torch_profile::Gpu, String> {
     if !matches!(plan.request.backend, Backend::Nvidia) {
         return Err("No NVIDIA GPU was planned for this environment".into());
@@ -2190,15 +2393,7 @@ fn probe_planned(plan: &Plan) -> Result<torch_profile::Gpu, String> {
         .hardware
         .as_ref()
         .ok_or("Planned GPU identity is missing from the installation plan")?;
-    torch_profile::probe_all()?
-        .into_iter()
-        .find(|gpu| gpu.uuid == recorded.uuid)
-        .ok_or_else(|| {
-            format!(
-                "NVIDIA_GPU: planned GPU {} ({}) is no longer visible; re-plan the backend",
-                recorded.name, recorded.uuid
-            )
-        })
+    torch_profile::planned_or_replacement(recorded, torch_profile::probe_all()?)
 }
 /// Newer Torch for `plan` plus the hardware it was gated on (CUDA probes the GPU read-only).
 fn torch_target(
@@ -2217,24 +2412,27 @@ fn torch_target(
     Ok(torch_profile::newer(current, hardware.as_ref())?.map(|torch| (torch, hardware)))
 }
 /// Hardware a reinstall/update may record: a driver update or same-capability GPU keeps the
-/// installed Torch valid; another compute capability needs a new plan and Torch profile.
+/// installed Torch valid. Another compute capability (a card swap, e.g. RTX 40 -> RTX 50) is
+/// recorded only when this build selects exactly the installed Torch profile for it; otherwise
+/// it needs a new plan and Torch profile.
 fn refreshed_hardware(
     recorded: &torch_profile::Hardware,
     probed: torch_profile::Gpu,
     backend: &Backend,
+    installed: Option<&torch_profile::Torch>,
 ) -> Result<torch_profile::Hardware, String> {
-    if probed.compute_capability != recorded.compute_capability {
+    let profile = if matches!(backend, Backend::Amd) {
+        torch_profile::amd(&crate::amd::amd_target(&probed.name)?)
+    } else {
+        torch_profile::select(&probed.hardware())?
+    };
+    if probed.compute_capability != recorded.compute_capability && installed != Some(&profile) {
         return Err(format!(
-            "{}_GPU: compute capability changed ({} -> {}); the installed PyTorch profile may not support it, create a new installation plan",
+            "{}_GPU: compute capability changed ({} -> {}); the installed PyTorch profile may not support it. Run the PyTorch-only upgrade if one is offered, otherwise create a new installation plan",
             if matches!(backend, Backend::Amd) { "AMD" } else { "NVIDIA" },
             recorded.compute_capability,
             probed.compute_capability
         ));
-    }
-    if matches!(backend, Backend::Amd) {
-        crate::amd::amd_target(&probed.name)?;
-    } else {
-        torch_profile::select(&probed.hardware())?;
     }
     Ok(probed.hardware())
 }
@@ -2362,7 +2560,7 @@ fn nvidia_vfx_requirement(requirements: &str) -> Option<&str> {
 }
 
 /// Constraints.txt lines: pytorch.org profiles append the index family
-/// (`torch==2.14.1+cu130`); AMD pins already carry their `+rocm…` build tag
+/// (`torch==2.15.0+cu134`); AMD pins already carry their `+rocm…` build tag
 /// and must stay byte-exact, or node child installers would fight the venv.
 fn constraint_lines(profile: &torch_profile::Torch) -> Vec<String> {
     let family = profile.index_url.rsplit('/').next().unwrap_or_default();
@@ -2391,11 +2589,82 @@ fn llama_family(profile: &torch_profile::Torch, windows: bool) -> String {
     match profile.cuda.as_deref() {
         None => "cpu".into(),
         Some("12.1") if windows => "vulkan".into(),
-        Some(cuda) => format!("cu{}", cuda.replace('.', "")),
+        Some(cuda) => {
+            let family = format!("cu{}", cuda.replace('.', ""));
+            // abtelen publishes CUDA-13 llama wheels only in the cu130 family (no cu134/
+            // cu135 — verified 2026-12-14, explicit 404s). CUDA 13.x wheels are minor-
+            // version compatible across the family, so newer 13.x Torch profiles resolve
+            // to cu130; revisit if abtelen ever publishes a cu134 family.
+            if family.starts_with("cu13") && family != "cu130" {
+                "cu130".into()
+            } else {
+                family
+            }
+        }
     }
 }
 
+/// On Windows ARM64, filter out node-pack requirements that have no installable `win_arm64`
+/// wheels and cannot build inside the isolated environment:
+/// - `amd-adlx`: AMD x86_64-only Windows telemetry SDK (`win_amd64` wheel only, no sdist).
+/// - `llama-cpp-python`: no prebuilt `win_arm64` wheel upstream (sdist-only); only local GGUF
+///   Prompt Forge/Chat depend on it, so DEAS logs a warning instead of failing the install.
+#[cfg_attr(
+    not(any(test, all(windows, target_arch = "aarch64"))),
+    allow(dead_code)
+)]
+fn filter_win_arm64_node_requirements(requirements: &str) -> (String, Vec<&'static str>) {
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    for line in requirements.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        let name = trimmed
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .next()
+            .unwrap_or("");
+        let normalized = name.replace('_', "-");
+        if normalized.eq_ignore_ascii_case("amd-adlx") {
+            if !skipped.contains(&"amd-adlx") {
+                skipped.push("amd-adlx");
+            }
+            continue;
+        }
+        if normalized.eq_ignore_ascii_case("llama-cpp-python") {
+            if !skipped.contains(&"llama-cpp-python") {
+                skipped.push("llama-cpp-python");
+            }
+            continue;
+        }
+        kept.push(line);
+    }
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    (out, skipped)
+}
+
 fn node_wheel_args(requirements: &str, profile: &torch_profile::Torch) -> Vec<String> {
+    llama_wheel_args_for(
+        requirements,
+        profile,
+        cfg!(windows),
+        cfg!(all(windows, target_arch = "aarch64")),
+    )
+}
+
+/// abetlen's wheel index publishes no `win_arm64` wheels at all, so forcing
+/// `--only-binary llama-cpp-python` against it would fail the install there;
+/// Windows ARM64 leaves llama-cpp-python to the regular index resolution.
+fn llama_wheel_args_for(
+    requirements: &str,
+    profile: &torch_profile::Torch,
+    windows: bool,
+    win_arm64: bool,
+) -> Vec<String> {
+    if win_arm64 {
+        return Vec::new();
+    }
     let needs_llama = requirements.lines().any(|line| {
         let line = line.split('#').next().unwrap_or("").trim();
         let name = line
@@ -2408,7 +2677,7 @@ fn node_wheel_args(requirements: &str, profile: &torch_profile::Torch) -> Vec<St
     if !needs_llama {
         return Vec::new();
     }
-    let family = llama_family(profile, cfg!(windows));
+    let family = llama_family(profile, windows);
     let mut args = vec![
         "--only-binary".into(),
         "llama-cpp-python".into(),
@@ -2717,6 +2986,55 @@ struct PreparedRuntime {
     node_revision: Option<String>,
 }
 
+/// The NVIDIA win_arm64 index only carries the `+cu135` Torch wheels; it is never
+/// the AMD index and never a download.pytorch.org family index.
+fn uses_nvidia_arm64_index(selected: &torch_profile::Torch) -> bool {
+    selected.index_url == torch_profile::NVIDIA_WIN_ARM64_INDEX_URL
+}
+/// The exact `uv pip install` arguments for the Torch trio. AMD keeps PyPI as the
+/// default index (`--index`) with isolation off; the win_arm64 profile keeps PyPI
+/// default too so pure-Python dependencies still resolve, while `--index-strategy
+/// unsafe-best-match` stops plain PyPI `torch` from shadowing the `+cu135` pins;
+/// every other profile replaces the default index outright (`--index-url`).
+fn torch_install_args<'a>(
+    py: &'a str,
+    selected: &'a torch_profile::Torch,
+    backend: &Backend,
+) -> Vec<&'a str> {
+    let mut args = vec!["pip", "install", "--python", py];
+    match backend {
+        Backend::Amd => {
+            // ROCm's meta-package is source-only (setuptools.build_meta): the build
+            // prereq precedes the Torch install and comes from PyPI, never AMD's index.
+            args.extend([
+                "--index",
+                selected.index_url.as_str(),
+                "--no-build-isolation",
+            ]);
+        }
+        _ if uses_nvidia_arm64_index(selected) => {
+            args.extend([
+                "--index",
+                selected.index_url.as_str(),
+                "--index-strategy",
+                "unsafe-best-match",
+            ]);
+        }
+        _ => args.extend(["--index-url", selected.index_url.as_str()]),
+    }
+    args.extend(selected.packages.iter().map(String::as_str));
+    args
+}
+/// Extra `uv pip install` flags for the requirements-style installs that pass the
+/// selected index via `--index`: on the win_arm64 index, plain PyPI `torch` must not
+/// shadow the `+cu135` pins, so uv keeps PyPI as a fallback and prefers best matches.
+fn nvidia_arm64_index_strategy(selected: &torch_profile::Torch) -> Vec<&'static str> {
+    if uses_nvidia_arm64_index(selected) {
+        vec!["--index-strategy", "unsafe-best-match"]
+    } else {
+        Vec::new()
+    }
+}
 #[allow(clippy::too_many_arguments)]
 async fn packages(
     plan: &Plan,
@@ -2815,20 +3133,7 @@ async fn prepare_packages(
         )
         .await?;
     }
-    let mut torch_args = vec!["pip", "install", "--python", py];
-    if matches!(plan.request.backend, Backend::Amd) {
-        // AMD's index replaces the default index only when passed via --index-url;
-        // keep PyPI default so source builds find build dependencies, and disable
-        // isolation so the prepared setuptools is visible (installer parity).
-        torch_args.extend([
-            "--index",
-            selected.index_url.as_str(),
-            "--no-build-isolation",
-        ]);
-    } else {
-        torch_args.extend(["--index-url", selected.index_url.as_str()]);
-    }
-    torch_args.extend(selected.packages.iter().map(String::as_str));
+    let torch_args = torch_install_args(py, selected, &plan.request.backend);
     run(uv, &torch_args, root, root, inner, cancel).await?;
     if let Some(triton) = triton_package(plan, cfg!(windows)) {
         // PyPI wheel only; the Torch constraints keep the trio from moving.
@@ -2864,6 +3169,7 @@ async fn prepare_packages(
         "--index",
         &selected.index_url,
     ];
+    args.extend(nvidia_arm64_index_strategy(selected));
     if upgrade {
         args.push("--upgrade");
     }
@@ -2913,25 +3219,19 @@ async fn prepare_packages(
             return Err("ComfyUI-GGUF revision does not match the pinned source".into());
         }
         validate_gguf_sources(&node, reference)?;
-        run(
-            uv,
-            &[
-                "pip",
-                "install",
-                "--python",
-                py,
-                "--index",
-                &selected.index_url,
-                "-r",
-                "requirements.txt",
-            ],
-            &node,
-            root,
-            inner,
-            cancel,
-        )
-        .await
-        .map_err(|e| format!("Required ComfyUI-GGUF dependencies failed: {e}"))?;
+        let mut args = vec![
+            "pip",
+            "install",
+            "--python",
+            py,
+            "--index",
+            selected.index_url.as_str(),
+        ];
+        args.extend(nvidia_arm64_index_strategy(selected));
+        args.extend(["-r", "requirements.txt"]);
+        run(uv, &args, &node, root, inner, cancel)
+            .await
+            .map_err(|e| format!("Required ComfyUI-GGUF dependencies failed: {e}"))?;
         // The HyperFlow Flash node pack rides the same step; it needs no pip install of its
         // own (requirements.txt pins `gguf`, which the step above just installed).
         let hyperflow = node_target(comfy, "ComfyUI-HyperFlow-Flash")?;
@@ -2984,25 +3284,19 @@ async fn prepare_packages(
             return Err("ComfyUI-KJNodes revision does not match the pinned source".into());
         }
         validate_preview_sources(&node, reference)?;
-        run(
-            uv,
-            &[
-                "pip",
-                "install",
-                "--python",
-                py,
-                "--index",
-                &selected.index_url,
-                "-r",
-                "requirements.txt",
-            ],
-            &node,
-            root,
-            inner,
-            cancel,
-        )
-        .await
-        .map_err(|e| format!("Required ComfyUI-KJNodes dependencies failed: {e}"))?;
+        let mut args = vec![
+            "pip",
+            "install",
+            "--python",
+            py,
+            "--index",
+            selected.index_url.as_str(),
+        ];
+        args.extend(nvidia_arm64_index_strategy(selected));
+        args.extend(["-r", "requirements.txt"]);
+        run(uv, &args, &node, root, inner, cancel)
+            .await
+            .map_err(|e| format!("Required ComfyUI-KJNodes dependencies failed: {e}"))?;
         preview_revision = Some(fetched);
     }
     let mut node_revision = None;
@@ -3049,6 +3343,30 @@ async fn prepare_packages(
                 .map_err(|e| format!("Required NVIDIA VFX wheel installation failed: {e}"))?;
             }
             let wheel_args = node_wheel_args(&requirements, selected);
+            let mut req_path = "requirements.txt".to_owned();
+            if cfg!(all(windows, target_arch = "aarch64")) {
+                let (filtered, skipped) = filter_win_arm64_node_requirements(&requirements);
+                if !skipped.is_empty() {
+                    let filtered_file = root.join("runtime/nodepack-requirements.txt");
+                    write_owned_file(&filtered_file, filtered.as_bytes())?;
+                    req_path = filtered_file
+                        .to_str()
+                        .ok_or("Filtered requirements path must be UTF-8")?
+                        .to_owned();
+                    if skipped.contains(&"amd-adlx") {
+                        log(
+                            inner,
+                            "INFO: skipped amd-adlx on Windows ARM64 (AMD x86_64-only Windows telemetry wheel)".into(),
+                        );
+                    }
+                    if skipped.contains(&"llama-cpp-python") {
+                        log(
+                            inner,
+                            "WARN: skipped llama-cpp-python on Windows ARM64 (no prebuilt win_arm64 wheel); local GGUF models in Prompt Forge and Chat will be unavailable, everything else works".into(),
+                        );
+                    }
+                }
+            }
             let mut args = vec![
                 "pip",
                 "install",
@@ -3057,11 +3375,12 @@ async fn prepare_packages(
                 "--index",
                 &selected.index_url,
             ];
+            args.extend(nvidia_arm64_index_strategy(selected));
             args.extend(wheel_args.iter().map(String::as_str));
             if upgrade {
                 args.push("--upgrade");
             }
-            args.extend(["-r", "requirements.txt"]);
+            args.extend(["-r", req_path.as_str()]);
             run(uv, &args, &node, root, inner, cancel)
                 .await
                 .map_err(|e| format!("Required node dependencies failed (llama-cpp-python requires a matching backend wheel; no source/CPU fallback): {e}"))?;
@@ -3127,7 +3446,8 @@ async fn verify_prepared(
         Backend::Amd => "amd",
         Backend::Intel => "intel",
     };
-    let versions = run(
+    let launch_env = verify_env(plan, root, inner);
+    let versions = run_with_env(
         &python,
         &[
             "-I",
@@ -3144,6 +3464,8 @@ async fn verify_prepared(
         root,
         inner,
         cancel,
+        Duration::from_secs(3600),
+        &launch_env,
     )
     .await?;
     let triton_version = if triton_expected(plan) {
@@ -3161,7 +3483,7 @@ async fn verify_prepared(
     } else {
         None
     };
-    run_with_timeout(
+    run_with_env(
         &python,
         &[
             "-c",
@@ -3187,7 +3509,11 @@ async fn verify_prepared(
         root,
         inner,
         cancel,
-        Duration::from_secs(120),
+        // Cold first import on Windows can trigger Defender cloud-delivered protection
+        // lookups on newly extracted Torch/ComfyUI/nodepack DLLs and PYDs, which can
+        // exceed 300s on a fresh install before Defender caches the binary hashes.
+        Duration::from_secs(if cfg!(windows) { 600 } else { 120 }),
+        &launch_env,
     )
     .await?;
     cancelled(cancel)?;
@@ -3323,7 +3649,25 @@ mod tests {
         #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
         assert!(plan.can_execute, "{:?}", plan.unsupported_options);
 
-        #[cfg(not(all(any(target_os = "linux", windows), target_arch = "x86_64")))]
+        // Windows ARM64 is a supported platform, but only for the NVIDIA backend:
+        // the CPU baseline has no win_arm64 torchaudio wheel upstream.
+        #[cfg(all(windows, target_arch = "aarch64"))]
+        {
+            assert!(!plan.can_execute);
+            assert!(!plan
+                .unsupported_options
+                .iter()
+                .any(|option| option.starts_with("platform:")));
+            assert!(plan
+                .unsupported_options
+                .iter()
+                .any(|option| option.starts_with("backend:Cpu")));
+        }
+
+        #[cfg(not(any(
+            all(any(target_os = "linux", windows), target_arch = "x86_64"),
+            all(windows, target_arch = "aarch64")
+        )))]
         {
             assert!(!plan.can_execute);
             assert!(plan
@@ -3540,6 +3884,20 @@ mod tests {
             "0000000000000000000000000000000000000000\n",
         )
         .unwrap();
+        // A stale recorded pin (the 0.4.20 KJNodes revision) is repairable too:
+        // validate_preview_install must report the pinned-revision mismatch, not
+        // the opaque immutable error, and the upgrade must bump the pin.
+        let mut stale = saved.clone();
+        stale.preview_ref = Some("d3cfe21625e5170126ce06fbfcfe1d88108688c3".into());
+        assert!(validate_preview_install(&stale, root)
+            .unwrap_err()
+            .contains("ComfyUI-KJNodes install does not match its pinned revision"));
+        assert!(pin_outdated(
+            &validate_preview_install(&stale, root).unwrap_err()
+        ));
+        enable_preview_upgrade(&mut stale);
+        assert_eq!(stale.preview_ref.as_deref(), Some(KJNODES_REVISION));
+        assert!(stale.steps.iter().any(|s| s.id == "preview"));
         let before = std::fs::read(root.join("deas-plan.json")).unwrap();
         let engine = Engine::default();
         let mut r = request(root);
@@ -3594,36 +3952,144 @@ mod tests {
         assert!(triton_expected(&plan));
         assert_eq!(triton_package(&plan, true), Some(WINDOWS_TRITON));
         assert_eq!(triton_package(&plan, false), None);
-        assert!(WINDOWS_TRITON.starts_with("triton-windows==3.8."));
+        assert!(WINDOWS_TRITON.starts_with("triton-windows==3.9."));
         // Pascal's CUDA 12.1 profile: Triton cannot compile for 6.x, so nothing is promised.
+        // select_for(..., false) is the x86_64/Linux selection: ARM64 refuses Pascal outright.
         plan.torch = Some(
-            torch_profile::select(&torch_profile::Hardware {
-                vendor: "NVIDIA".into(),
-                name: "NVIDIA GeForce GTX 1080".into(),
-                uuid: "GPU-fixture".into(),
-                driver_version: "560.0".into(),
-                compute_capability: "6.1".into(),
-            })
+            torch_profile::select_for(
+                &torch_profile::Hardware {
+                    vendor: "NVIDIA".into(),
+                    name: "NVIDIA GeForce GTX 1080".into(),
+                    uuid: "GPU-fixture".into(),
+                    driver_version: "560.0".into(),
+                    compute_capability: "6.1".into(),
+                },
+                false,
+            )
             .unwrap(),
         );
         assert!(!triton_expected(&plan));
         assert_eq!(triton_package(&plan, true), None);
-        // A future Torch on CUDA 13 gets no stale Windows pin.
+        // A future Torch beyond the pinned 2.14/2.15 windows wheels gets no stale pin.
         plan.torch = Some(torch_profile::Torch {
             packages: [
-                "torch==2.15.0".into(),
+                "torch==2.16.0".into(),
                 "torchvision==0.30.0".into(),
                 "torchaudio==2.12.0".into(),
             ],
-            index_url: "https://download.pytorch.org/whl/cu130".into(),
-            cuda: Some("13.0".into()),
+            index_url: "https://download.pytorch.org/whl/cu134".into(),
+            cuda: Some("13.4".into()),
         });
         assert_eq!(triton_package(&plan, true), None);
-        // ROCm: AMD's Torch depends on its own Triton build; nothing extra.
+        // ROCm: AMD's Linux Torch depends on its own Triton build; nothing extra.
+        // AMD's Windows Torch has no Triton dependency and DEAS adds none (B-10).
         plan.request.backend = Backend::Amd;
         plan.torch = Some(torch_profile::amd("gfx1100"));
-        assert!(triton_expected(&plan));
+        assert!(triton_expected_on(&plan, false));
+        assert!(!triton_expected_on(&plan, true));
         assert_eq!(triton_package(&plan, false), None);
+        assert_eq!(triton_package(&plan, true), None);
+    }
+    /// The win_arm64 profile installs from NVIDIA's out-of-tree index with PyPI kept
+    /// as the default fallback; every other profile replaces the default index.
+    #[test]
+    fn torch_install_args_use_nvidia_arm64_index_with_unsafe_best_match() {
+        let hardware = torch_profile::Hardware {
+            vendor: "NVIDIA".into(),
+            name: "NVIDIA ARM64 test GPU".into(),
+            uuid: "GPU-fixture".into(),
+            driver_version: "621.40".into(),
+            compute_capability: "12.1".into(),
+        };
+        let arm64 = torch_profile::select_for(&hardware, true).unwrap();
+        let args = torch_install_args("py", &arm64, &Backend::Nvidia);
+        assert!(args.contains(&"--index"));
+        assert!(args.contains(&torch_profile::NVIDIA_WIN_ARM64_INDEX_URL));
+        assert!(args.contains(&"--index-strategy"));
+        assert!(args.contains(&"unsafe-best-match"));
+        assert!(args.contains(&"torch==2.15.0+cu135"));
+        assert!(args.contains(&"torchvision==0.29.2+cu135"));
+        assert!(args.contains(&"torchaudio==2.11.1+cu135"));
+        assert!(!args.contains(&"--index-url"));
+        // x86_64 NVIDIA keeps the plain --index-url form.
+        let x86 = torch_profile::select_for(&hardware, false).unwrap();
+        let args = torch_install_args("py", &x86, &Backend::Nvidia);
+        assert!(args.contains(&"--index-url"));
+        assert!(!args.contains(&"--index-strategy"));
+        assert_eq!(args[args.len() - 3..], x86.packages);
+        // AMD keeps --index plus --no-build-isolation, never --index-url.
+        let amd_profile = torch_profile::amd("gfx1100");
+        let amd = torch_install_args("py", &amd_profile, &Backend::Amd);
+        assert!(amd.contains(&"--index"));
+        assert!(amd.contains(&"--no-build-isolation"));
+        assert!(!amd.contains(&"--index-url"));
+    }
+    /// The win_arm64 cu135 profile takes the same Windows Triton pin as x86_64:
+    /// PyPI ships triton-windows wheels for win_arm64 too.
+    #[test]
+    fn triton_package_covers_the_win_arm64_cu135_profile() {
+        let tmp = scratch();
+        let mut plan = Engine::default().plan(request(tmp.path())).unwrap();
+        plan.request.backend = Backend::Nvidia;
+        plan.torch = Some(torch_profile::Torch {
+            packages: [
+                "torch==2.15.0+cu135".into(),
+                "torchvision==0.29.2+cu135".into(),
+                "torchaudio==2.11.1+cu135".into(),
+            ],
+            index_url: torch_profile::NVIDIA_WIN_ARM64_INDEX_URL.into(),
+            cuda: Some("13.5".into()),
+        });
+        assert!(triton_expected(&plan));
+        assert_eq!(triton_package(&plan, true), Some(WINDOWS_TRITON));
+        assert_eq!(triton_package(&plan, false), None);
+    }
+    /// abetlen publishes no win_arm64 llama-cpp wheels, so the wheel-index forcing
+    /// is skipped there and every other target keeps the exact existing arguments.
+    #[test]
+    fn llama_wheel_args_skip_the_wheel_index_on_win_arm64() {
+        let requirements = "llama-cpp-python>=0.3.26\n";
+        let profile = torch_profile::cpu();
+        assert!(llama_wheel_args_for(requirements, &profile, true, true).is_empty());
+        assert_eq!(
+            llama_wheel_args_for(requirements, &profile, false, false),
+            vec![
+                "--only-binary",
+                "llama-cpp-python",
+                "--index",
+                "https://abetlen.github.io/llama-cpp-python/whl/cpu",
+                "llama-cpp-python==0.3.36"
+            ]
+        );
+        // The non-ARM64 Windows behavior is unchanged: the x86_64 profile's CUDA 13.4
+        // maps to abtelen's cu130 family (no cu134 published), which still pins 0.3.36.
+        let mut cuda = torch_profile::cpu();
+        cuda.cuda = Some("13.4".into());
+        let args = llama_wheel_args_for(requirements, &cuda, true, false);
+        assert_eq!(
+            args[3],
+            "https://abetlen.github.io/llama-cpp-python/whl/cu130"
+        );
+        assert_eq!(args[4], "llama-cpp-python==0.3.36");
+    }
+    #[test]
+    fn win_arm64_node_requirements_filter_skips_amd_adlx_and_llama_cpp() {
+        let input = concat!(
+            "torch\n",
+            "nvidia-vfx\n",
+            "av>=18.0\n",
+            "amd-adlx; platform_system == \"Windows\" and python_version < \"3.15\"\n",
+            "llama-cpp-python>=0.3.26\n",
+        );
+        let (filtered, skipped) = filter_win_arm64_node_requirements(input);
+        assert_eq!(skipped, vec!["amd-adlx", "llama-cpp-python"]);
+        assert!(filtered.contains("nvidia-vfx"));
+        assert!(filtered.contains("av>=18.0"));
+        assert!(!filtered.contains("amd-adlx"));
+        assert!(!filtered.contains("llama-cpp-python"));
+        let (unchanged, none) = filter_win_arm64_node_requirements("Pillow\nnumpy\n");
+        assert!(none.is_empty());
+        assert_eq!(unchanged, "Pillow\nnumpy\n");
     }
     #[test]
     fn triton_presence_is_a_venv_file_check_for_both_layouts() {
@@ -4129,6 +4595,10 @@ mod tests {
     fn every_unsupported_selection_blocks_execution() {
         let tmp = scratch();
         for backend in [Backend::Amd, Backend::Intel] {
+            // A host with a supported Radeon legitimately plans AMD (Linux and Windows).
+            if matches!(backend, Backend::Amd) && crate::amd::probe_amd().is_ok() {
+                continue;
+            }
             let engine = Engine::default();
             let mut request = request(tmp.path());
             request.backend = backend;
@@ -4157,7 +4627,11 @@ mod tests {
         let mut request = request(tmp.path());
         request.options.ffmpeg = true;
         let plan = engine.plan(request).unwrap();
-        assert!(plan.can_execute, "{:?}", plan.unsupported_options);
+        assert_baseline_platform_support(&plan);
+        assert!(!plan
+            .unsupported_options
+            .iter()
+            .any(|o| o.contains("ffmpeg")));
         assert!(plan.steps.iter().any(|s| s.id == "ffmpeg"));
         assert!(!tmp.path().join("new").exists());
     }
@@ -4167,7 +4641,7 @@ mod tests {
         let tmp = scratch();
         let root = tmp.path().join("path with spaces");
         std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join("constraints.txt"), "torch==2.14.1+cu130\n").unwrap();
+        std::fs::write(root.join("constraints.txt"), "torch==2.15.0+cu134\n").unwrap();
         let mut command = Command::new("python");
         isolated(&mut command, &root);
         let env: HashMap<_, _> = command
@@ -4188,6 +4662,45 @@ mod tests {
         assert!(!env.contains_key("PYTHONPATH"));
         assert!(!env.contains_key("CUDA_VISIBLE_DEVICES"));
         assert!(!env.contains_key("PIP_INDEX_URL"));
+    }
+
+    #[test]
+    fn isolated_gitconfig_trusts_only_the_provisioned_repositories() {
+        let tmp = scratch();
+        let root = tmp.path().join("env");
+        std::fs::create_dir(&root).unwrap();
+        let mut command = Command::new("python");
+        isolated(&mut command, &root);
+        let file = root.join("config/empty-gitconfig");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[safe]"));
+        for repo in GIT_SAFE_REPOS {
+            let expected = root.join(repo).to_string_lossy().replace('\\', "/");
+            assert!(
+                text.contains(&format!("directory = {expected}\n")),
+                "{repo} is not trusted"
+            );
+        }
+        // Never a blanket wildcard, and nothing outside the provisioned set.
+        assert!(!text.contains('*'));
+        assert_eq!(text.matches("directory = ").count(), GIT_SAFE_REPOS.len());
+        // Idempotent: a second run keeps the exact bytes (no rewrite churn).
+        let before = std::fs::read(&file).unwrap();
+        let mut again = Command::new("python");
+        isolated(&mut again, &root);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        // A foreign or stale file is replaced by the DEAS-managed content.
+        std::fs::write(&file, "[safe]\n\tdirectory = *\n").unwrap();
+        let mut third = Command::new("python");
+        isolated(&mut third, &root);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // GIT_CONFIG_GLOBAL points at the managed file.
+        let global = command
+            .as_std()
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new("GIT_CONFIG_GLOBAL"))
+            .and_then(|(_, value)| value.map(|v| v.to_owned()));
+        assert_eq!(global, Some(file.into_os_string()));
     }
 
     #[test]
@@ -4279,6 +4792,9 @@ mod tests {
             .detail
             .contains("main"));
         assert!(!Path::new(&plan.request.storage_path).exists());
+        #[cfg(all(windows, target_arch = "aarch64"))]
+        assert!(plan.torch.is_none());
+        #[cfg(not(all(windows, target_arch = "aarch64")))]
         assert_eq!(
             plan.torch.unwrap().index_url,
             "https://download.pytorch.org/whl/cpu"
@@ -4380,7 +4896,12 @@ mod tests {
 
     #[test]
     fn node_llama_wheels_match_approved_backend_without_source_fallback() {
-        let cpu = node_wheel_args("torch\nllama-cpp-python>=0.3.26\n", &torch_profile::cpu());
+        let cpu = llama_wheel_args_for(
+            "torch\nllama-cpp-python>=0.3.26\n",
+            &torch_profile::cpu(),
+            cfg!(windows),
+            false,
+        );
         assert_eq!(
             cpu,
             vec![
@@ -4392,14 +4913,25 @@ mod tests {
             ]
         );
         let mut cuda = torch_profile::cpu();
-        cuda.cuda = Some("13.0".into());
-        let gpu = node_wheel_args(" LLAMA_CPP_PYTHON>=0.3.26 # wheel\n", &cuda);
+        cuda.cuda = Some("13.4".into());
+        let gpu = llama_wheel_args_for(
+            " LLAMA_CPP_PYTHON>=0.3.26 # wheel\n",
+            &cuda,
+            cfg!(windows),
+            false,
+        );
         assert_eq!(
             gpu[3],
             "https://abetlen.github.io/llama-cpp-python/whl/cu130"
         );
         assert_eq!(gpu[4], "llama-cpp-python==0.3.36");
-        assert!(node_wheel_args("# llama-cpp-python\nllama-cpp-python-extra\n", &cuda).is_empty());
+        assert!(llama_wheel_args_for(
+            "# llama-cpp-python\nllama-cpp-python-extra\n",
+            &cuda,
+            cfg!(windows),
+            false
+        )
+        .is_empty());
     }
 
     #[test]
@@ -4411,10 +4943,16 @@ mod tests {
             driver_version: "581.57".into(),
             compute_capability: cc.into(),
         };
-        let pascal = torch_profile::select(&hardware("NVIDIA GeForce GTX 1080 Ti", "6.1")).unwrap();
+        // select_for(..., false) is the x86_64/Linux selection: ARM64 refuses Pascal; the
+        // Ada card resolves to the cu134 profile (B-14), whose CUDA 13.4 maps to abtelen's
+        // cu130 llama family (no cu134 family published).
+        let pascal =
+            torch_profile::select_for(&hardware("NVIDIA GeForce GTX 1080 Ti", "6.1"), false)
+                .unwrap();
         assert_eq!(llama_family(&pascal, true), "vulkan");
         assert_eq!(llama_family(&pascal, false), "cu121");
-        let ada = torch_profile::select(&hardware("NVIDIA GeForce RTX 4070", "8.9")).unwrap();
+        let ada =
+            torch_profile::select_for(&hardware("NVIDIA GeForce RTX 4070", "8.9"), false).unwrap();
         assert_eq!(llama_family(&ada, true), "cu130");
         assert_eq!(
             llama_family(&torch_profile::amd("gfx1100"), false),
@@ -4443,7 +4981,7 @@ mod tests {
         }))
         .unwrap();
         let mut cuda = torch_profile::cpu();
-        cuda.cuda = Some("13.0".into());
+        cuda.cuda = Some("13.4".into());
         plan.torch = Some(cuda);
         assert_eq!(
             llama_install_warning(&plan, root.path(), false),
@@ -4470,7 +5008,15 @@ mod tests {
             warning.contains("cpu build") && warning.contains("vulkan"),
             "{warning}"
         );
+        // The vulkan pin moved to 0.3.38 (2026-12-14 dissection): a 0.3.36 install is
+        // pre-pin on a non-AVX-512 host and gets the upgrade nudge; the matching pin is silent.
         install("0.3.36", "libggml-vulkan.so");
+        let warning = llama_install_warning(&plan, root.path(), false).unwrap();
+        assert!(
+            warning.contains("0xc000001d") && warning.contains("0.3.38"),
+            "{warning}"
+        );
+        install("0.3.38", "libggml-vulkan.so");
         assert_eq!(llama_install_warning(&plan, root.path(), false), None);
     }
 
@@ -4488,7 +5034,7 @@ mod tests {
         assert!(missing.contains("no Vulkan driver") && missing.contains("libvulkan.so.1"));
     }
 
-    /// Every profile DEAS can install pins an AVX-512-free llama-cpp-python (#0xc000001d reports).
+    /// Every x86_64 profile DEAS can install pins an AVX-512-free llama-cpp-python (#0xc000001d reports).
     #[test]
     fn every_selectable_profile_pins_an_avx512_free_llama_wheel() {
         let hardware = |name: &str, cc: &str| torch_profile::Hardware {
@@ -4501,11 +5047,12 @@ mod tests {
         let profiles = [
             torch_profile::cpu(),
             torch_profile::amd("gfx1100"),
-            torch_profile::select(&hardware("NVIDIA GeForce GTX 1080", "6.1")).unwrap(),
-            torch_profile::select(&hardware("NVIDIA GeForce RTX 4070", "8.9")).unwrap(),
+            torch_profile::select_for(&hardware("NVIDIA GeForce GTX 1080", "6.1"), false).unwrap(),
+            torch_profile::select_for(&hardware("NVIDIA GeForce RTX 4070", "8.9"), false).unwrap(),
         ];
         for profile in profiles {
-            let args = node_wheel_args("llama-cpp-python>=0.3.26\n", &profile);
+            let args =
+                llama_wheel_args_for("llama-cpp-python>=0.3.26\n", &profile, cfg!(windows), false);
             let pin = args.last().unwrap();
             assert!(
                 pin.starts_with("llama-cpp-python=="),

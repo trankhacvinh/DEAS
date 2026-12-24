@@ -12,7 +12,7 @@ The Media dock browses configured Input/Output folders and previews local image/
 
 The left folder navigator starts at the configured Output folder, displayed as **root**, with `raw/`, `starred/` and their relative subfolders beneath it. It does not show filesystem ancestors such as `/data/…`; parent navigation stops at the anchor. Input outside Output has its own Input anchor, and explicitly picked external folders start at that selected folder. Clicking/expanding folder names, Output/Starred/Input shortcuts, depth (1–5, default 3), search and sorting help locate media. Native operations still use validated full paths internally. The drag/drop guidance is plain inline text immediately after Depth, not an overlay on the file view; it wraps with the header on narrow windows. Depth uses a compact selector, and the sort/type/view dropdowns share the search field's height. Tiles contain files rather than folders. Symlink/hidden-tree descent remains restricted. Search/sort and the **View** picker (Tiles, Large thumbnails, List) in the dock also serve Models/LoRAs without changing their stored selections.
 
-Images use native cached thumbnails where available; animated WebP/GIF tiles show a still frame to avoid persistent decoder/repaint work. Only visible tile rows plus spare rows render. Selecting a file loads its preview and bounded embedded metadata; OS-dropped files can also be inspected. Right-click a file for **Open in folder**: the system file manager opens the folder that contains it (on Windows and macOS with the file selected). Source files are not rewritten by browsing.
+**Scrub video tiles** (beside the view picker, off by default) lets a video tile follow the mouse: hover it and the picture moves from the start (left edge) to the end (right edge) through ten cached frames, without playing the video. The frames are made once per file and cached. Images use native cached thumbnails where available; animated WebP/GIF tiles show a still frame to avoid persistent decoder/repaint work. Audio tiles show a small waveform from the native peak decoder, cached on disk per file (path, size and modification time), so a file is decoded once; files without an audio track, or whose peaks cannot be read, keep the ♪ glyph. Only visible tile rows plus spare rows render. Selecting a file loads its preview and bounded embedded metadata; OS-dropped files can also be inspected. Right-click a file for **Open in folder**: the system file manager opens the folder that contains it (on Windows and macOS with the file selected). Source files are not rewritten by browsing.
 
 ## Starred generated media
 
@@ -47,6 +47,8 @@ Use [Studio](STUDIO.md) for image-to-image, masks, inserts, last-frame marking a
 
 ## Playback and limits
 
+Audio files preview as a music player: a waveform from the native peak decoder whose played part fills from the left while the bars stay put, click anywhere in the waveform to seek, and the usual play/seek/volume controls (Library → Media, Movie Maker and every other preview that shows audio). Without peaks, or in the browser, the plain controls remain.
+
 On Linux, Workbench video (browsed, source, reference and output) plays through the embedded native libmpv player; reference thumbnails come from a bounded cached FFmpeg frame. Audio (including FLAC music results) still uses WebKit `<audio>` with the bundled GStreamer plugins. Windows and browser builds use the media element. The earlier WebKit/GStreamer Matroska crash no longer applies to Linux video; full native playback acceptance (audible A/V sync, resources, Windows) is still open. See [video limitations](STUDIO.md#video-generation) and [verification](VERIFICATION.md). Originals must remain intact.
 
 Dedicated synchronized two-source comparison, collections/tags, persistent asset revisions and general montage remain [planned integrations](PLAN.md#49-reference-project-ports).
@@ -55,22 +57,255 @@ Dedicated synchronized two-source comparison, collections/tags, persistent asset
 
 Retry a failed child listing locally; do not clear unrelated folders or run as root. Check selected folder permissions and Backend status. A file extension/thumbnail does not establish codec support. Use [Logs](LOGS.md) for diagnostics and report OS/GPU/version plus the error without private paths/tokens where possible.
 
+## Send to TVE
+
+Right-click a local video (Studio Media dock or **Library → Media**), or use **More → Send to
+TVE** in the Studio preview, to open **Studio → TVE** with that video as the source. TVE
+inspects it exactly like a picked tile and shows **Received from Media: <name>**; nothing is
+uploaded or enhanced until you choose stages and start an enhancement. Sending another video
+while an inspection is still running waits for it, then inspects the new one; a file deleted
+meanwhile is skipped. Not offered for pictures, audio, browser drops without a local path,
+or in Beginner (which has no TVE tab).
+
+**Send to TVE Finish** (tile menu, and **Send to TVE Finish (n)** for picked files in Library →
+Media) adds the videos to **Studio → TVE**'s processing queue (several at once as one merge group) for a trimmed, joined,
+optionally watermarked release export without metadata; see
+[Studio → TVE workspace](STUDIO.md#tve-workspace). Nothing is exported until you choose **Export…**.
+
+## Folders and moving files
+
+Organize generated media in your own folders **inside Output → raw** and **Output → starred**
+(any depth). Folders are real folders on disk; DEAS keeps no separate album list.
+
+- **New folder…** (header button, while a raw/starred folder is open, or right-click a
+  folder in the tree) creates a folder there. Names must be visible (no leading dot, no
+  trailing dot or space) and may not contain `/ \ : * ? " < > |`; existing names are refused.
+- **Move to… (n)** in **Select files** moves the selected Output files into a chosen folder,
+  optionally into a new subfolder created first. You can also drag a tile onto a folder in
+  the tree; the folder under the pointer highlights as the drop target and a small card
+  (thumbnail and name) follows the cursor instead of the whole tile. Dragging one of several
+  selected tiles moves the whole selection.
+- **Rename folder…** (right-click a folder) renames it. If a folder with the new name already
+  exists, the two are merged. Output → raw and Output → starred themselves cannot be renamed.
+
+Every file is moved on its own with the same checks as the star: nothing is overwritten
+(a clash adds `-1`, `-2`, …), generation must be idle, files with JSON/TXT/XMP sidecars and
+project-managed files stay put, and queue, history, star and selection references follow the
+file. A rename therefore moves the media files one by one (up to 1000 entries per folder) and
+removes the old folder only once it is empty; non-media files or files that could not be moved
+keep it, and the result lists them. Moving a file into **starred/…** stars it; unstarring keeps
+its folder path (`starred/People/a.png` → `raw/People/a.png`). Renaming a folder under raw does
+not rename the same-named folder under starred. Input and external folders are not moved
+(drafts reference Input files by name); copy into Input with the intake field instead.
+
+## Bulk actions
+
+**Select files** turns tiles into checkboxes (up to 500 per batch; changing folder,
+type, search or depth clears the selection). Besides **Delete selected…**:
+
+- **Star (n)** moves every selected Output file that is not starred into
+  **Output → starred**, keeping its subfolders, exactly like the per-file star.
+  **Unstar (n)** moves selected starred files back into **Output → raw**. Files are
+  moved one after another with the per-file checks; the listing refreshes once at
+  the end. Files that could not be moved (for example while a generation runs, or
+  because of sidecar files) stay selected and are listed with their reason.
+- **Export without metadata (n)…** asks for a folder once, then writes a copy of every
+  selected Output file without prompt, workflow or settings, named
+  `<name>-clean.<ext>` (`-clean-2`, `-clean-3`, … when that name exists). Existing
+  files are never replaced and the sources stay untouched. Input and external files
+  are skipped by the count; per-file failures are reported after the batch.
+
+The same buttons appear in the Studio Media dock and in **Library → Media**. Library → Media
+adds **Rate & tag… (n)** (see [Ratings, tags, notes and search](#ratings-tags-notes-and-search)).
+
+## Ratings, tags, notes and search
+
+Library → Media keeps a **media index**: a rating (1–5 stars), tags and notes per file,
+plus a cache of what each file's embedded metadata says (prompt, model, LoRAs, seed,
+sampler, model family, picture size, duration). The star (favourite folder) and the
+rating are separate: starring moves the file into **starred/**, rating only records stars.
+The sort list gains **Top rated** (desktop app): most stars first, unrated files last, newest
+first within the same rating.
+
+- **Details pane:** pick a file; click a star to rate it (click the same star again to
+  clear the rating), type tags separated by commas and choose **Add**, remove a tag with
+  its **×**, write notes and choose **Save notes**. Every change is saved at once; nothing
+  is written while you only browse. This works for any file you can open, including
+  external folders.
+- **Rate & tag… (n):** with files picked, set or clear the rating and add or remove tags
+  on all of them in one step; fields you leave alone stay as they are on each file.
+- **Search:** the search field of Library → Media searches the file name, prompt, model,
+  LoRAs, tags and notes of the current folder **and its subfolders** (words match from
+  their start, all words must match). Results replace the folder's files; clear the field
+  to browse the folder again. Searching reads new and changed files of that folder into
+  the index first (unchanged files are skipped, so later searches start at once).
+- **Search & filter** (toolbar, off by default; the bar also appears while the search field
+  holds text) shows the filter bar for the current folder and below: **Model**, **LoRA**, **Family**, **Rating**, **Month**, **Tag** and
+  **Review** (kept / not reviewed, see [Review and player](#review-and-player)), each with
+  the number of matching files. A filter's own counts ignore that filter, so you can
+  switch between values without clearing first. **Clear filters** resets them.
+  **Rescan** reads new and changed files again; **Rebuild index** forgets the cached
+  metadata and reads Output, Input and the current folder from scratch (ratings, tags
+  and notes are kept). Up to 5,000 newest results are shown; the bar says when more match.
+
+Files keep their rating, tags and notes when DEAS moves them (star, unstar, **Move to…**,
+folder rename) and when you move or rename them outside DEAS: the next scan of the new
+folder recognises the file by its content (size plus the first and last 64 KiB), as long
+as exactly one file matches. Files moved to the trash keep their data for a restore;
+deleting permanently removes it.
+
+**Backups:** every change writes `media-index-backups/latest.json` in the DEAS data folder
+(Linux `~/.local/share/com.dasiwa.deas/`, Windows `%APPDATA%\com.dasiwa.deas\`), plus one
+dated copy per day (the last seven are kept). **Restore backup…** in the filter bar
+replaces all ratings, tags and notes with a backup you pick; the current state is saved
+as `before-restore-<time>.json` first, so a restore can be undone the same way. Entries
+whose files are missing are kept and come back when the file reappears.
+
+The index lives in `media-index.sqlite3` in the DEAS data folder. The metadata summary is
+for search only; **Use these settings** and the metadata list read the file itself.
+
+## Review and player
+
+**Review** (Library → Media toolbar) opens the files shown right now — the folder, or the
+search/filter results — full-window, starting at the selected file; **Review selected (n)**
+in the selection bar opens only the picked files. Pictures zoom like the preview viewer;
+videos play through the native player in the Linux app. Keys:
+
+| Key | Action |
+|---|---|
+| **Enter** | Keep: marks the file as kept (the **Review** filter shows Kept / Not reviewed) and moves to the next file |
+| **Delete** | Moves the file to the system trash (Input/Output files only). It never deletes permanently: on a drive without a trash nothing happens and a note says so |
+| **F** | Star or unstar (Output files) |
+| **1**–**5**, **0** | Rate, or clear the rating |
+| **Z** (or Ctrl+Z) | Undo the last keep, rating, star or trash of this review, back to 50 steps. Trash is undone by restoring the file from the trash (Linux; on Windows restore from the Recycle Bin) |
+| **←** / **→** | Previous / next file |
+| **I**, **L**, **M**, **V** | Info, Loop, Sound, Videos only |
+| **,** / **.**, **Shift+←** / **Shift+→** | One frame back / forward in a video (pauses) |
+| **Esc** | Close; the details pane then shows the last reviewed file |
+
+Nothing is changed before you press a key or click. The toolbar shows the file's stars and
+whether it is kept, and holds **Keep**, **Trash** and **Undo** buttons for the same actions.
+**Loop** repeats the current video, **Play through** moves on to the next file when a video ends (no effect while Loop is on), **Sound** plays video sound (off = muted), **Videos only**
+skips pictures and audio, and **Info** shows rating, tags, notes and the embedded metadata
+beside the file; typing there never triggers the review keys. All five are off by default
+and remembered.
+
+**Privacy blur** (Library → Media toolbar, off by default) blurs picture thumbnails in every
+media browser, and the picture in the details pane, until you point at them. The full-window
+viewer and the native video player are never blurred.
+
+## Posted on (release records) and provenance
+
+The details pane's **Posted on** section records where a file was posted: platform (Civitai is
+suggested; any name up to 40 characters works), the post link, the date and a note, with
+**Record post**. One record per platform; recording the same platform again replaces it, and ×
+removes it. DEAS uploads nothing and opens no web page: this is your own record. Tiles of posted
+files carry a ✓ badge with the platforms, and the filter bar gains **Posted** (per platform, or
+*Not posted*). In the selection bar's rating/tag dialog, **Mark posted** records a platform and
+date for every picked file at once (an existing record for that platform is replaced, its link
+and note cleared).
+After a **Studio → TVE → Finish** export, **Record release** on the finished job opens this
+section for the new file in Library → Media; nothing is recorded until you save it.
+
+**Made from** / **Used in** link exports to their sources: a TVE Finish export (one clip or a
+join) and a Movie Maker film record the clips they were made from; a frame sent from a video
+(Analysis frame picker, **Use frame N**, Dark Wizards, Prompt Forge video references) records its
+video, every cell of a Grid wizard export records the output it was copied from, and a TVE
+enhance result records the source video it was enhanced from. Click a name to show that
+file. Like ratings, records follow files you move (in DEAS or outside, by content fingerprint),
+are part of the index backup and are restored with it.
+
+## Edited metadata
+
+The details pane's **Edited metadata** section lets you correct or add a file's prompt, model,
+family, seed or sampler in the index, mainly for files DEAS did not make (for example a Suno
+track in Input, which carries no generation metadata). Pick the **Field**, type the **Value**
+(up to 8 KiB; surrounding spaces are trimmed) and **Save**; choosing a field that already has an
+edited value fills it in for changing. Each edited value is listed with an *edited* marker and ×
+removes it, bringing the file's own value back.
+
+Edited values win over the file's own in the index: the search box finds the edited prompt and
+model (not the file's own any more), and the **Model** and **Family** filters and their counts
+use the edited model and family. The file itself is never rewritten, and the **Metadata** panel
+below keeps showing what is embedded in the file. Edits are user data like ratings: **Rebuild**
+keeps them, they follow moved files, and they are part of the index backup and its restore
+(index schema 4; older indexes gain the table on first open).
+
+## Copy prompt and parameters
+
+The metadata list (Library → Media details, Studio's Metadata dock, Review's Info) has
+**Copy prompt**, **Copy negative prompt** and **Copy parameters**. **Copy parameters** copies
+the file's own A1111 text (the `parameters` text DEAS's saver writes, which Civitai reads when
+you upload) exactly as stored. When a file or a queue entry has none, it rebuilds that text from
+the settings it does have — prompt, LoRAs as `<lora:name:weight>`, Steps, Sampler, Schedule
+type, CFG scale, Seed, Size, Model — and the status says it was rebuilt. **Copy prompt** is also
+in a picture's or video's right-click menu and the preview's **More**.
+
+## Frame by frame
+
+The video in the Library → Media details pane, in Review and the full-window viewer, in Studio's
+preview (finished videos and browsed files), the Slider compare, Studio references, TVE → Finish and
+Dark Wizards' Movie Maker has two frame buttons left of the timeline, **◀|** one frame back and **|▶** one
+frame forward, and shows the current frame number. Each step pauses the video. Keys, while the
+player is on screen:
+
+| Key | Action |
+|---|---|
+| **,** or **Shift+←** | One frame back |
+| **.** or **Shift+→** | One frame forward |
+
+Text fields keep these keys, and a dialog that does not contain the player blocks them. With
+several players on screen the one you last clicked (or that holds focus) steps. On Linux the
+native player steps the exact decoded frame (a step back decodes from the previous keyframe, so
+it can take a moment on long clips). In the Windows app the frame rate comes from the same clip
+inspection TVE Finish uses; the buttons stay disabled while it is unknown. The adopted input
+video in Studio's preview steps too.
+
+In Studio's preview a row under a finished or browsed video, **Use frame N:**, offers what the
+current pipeline can do with a picture (first frame, last frame, reference, input …), the same
+choices as the frame picker in Media Analysis. A click extracts exactly the frame on screen with
+FFmpeg, copies it into Input (never replacing a file) and hands it to that action; nothing happens
+before the click.
+
 ## Delete files
 
 Right-click a file and choose **Delete…**, then review its name and confirm.
-For several files, click **Select files**, tick the thumbnails (or click them),
-and choose **Delete selected…**. **Select all** selects all matching eligible files
+Every selectable tile carries its selection checkbox top-right (the star sits
+top-left), so files can be picked without entering a mode; **Select files** stays
+as a shortcut that also enables tile clicking for selection. Choose **Delete selected…**
+for several files. **Select all** selects all matching eligible files
 in the current listing, including files outside the visible virtualized rows.
-**Clear selection** and **Done selecting** leave files intact. Changing folders,
+**Clear selection** and **Done selecting** leave files intact. Inside select mode a plain or Ctrl click toggles a file and a Shift click takes the whole range to it; outside select mode a Ctrl/Cmd/Alt click on a tile starts selecting there. Changing folders,
 media type, search or depth clears the selection so hidden matches are not deleted
 accidentally. The confirmation lists every selected filename and its total count.
 
-Deletion permanently removes the original files from disk; there is no recycle
-bin or undo. Only regular files in the currently native-owned Input/Output roots
+**Delete moves files to the system trash** by default: on Linux the freedesktop
+trash (your home trash when the file is on the same drive, otherwise the drive's own
+`.Trash-<uid>` folder), on Windows the Recycle Bin. DEAS never empties the trash; that
+stays with you and your operating system. If a drive has no usable trash (for example a
+mount where the trash folder cannot be created), those files are **not** deleted: a
+second confirmation lists them and offers permanent deletion instead. To skip the trash
+on purpose, tick **Delete permanently instead (cannot be undone)** in the confirmation;
+it starts unticked every time.
+
+**Recently deleted** (Library → Media toolbar) lists DEAS Input/Output media that are in
+the trash, newest first (up to 500). On Linux, tick files and choose **Restore** to put
+them back where they were; a missing folder inside Input/Output is recreated, and a
+file that has meanwhile reappeared under the same name is never overwritten (restore
+refuses; rename or move the new file first). **Open trash folder** opens the system
+trash (file manager `trash:///` on Linux, the Recycle Bin on Windows). On Windows,
+restore from the Recycle Bin itself.
+
+Permanent deletion removes the original files from disk with no undo. Only regular files in the currently native-owned Input/Output roots
 are eligible. External files, symbolic links/reparse paths, project-managed assets,
 read-only files and media with JSON/TXT/XMP sidecars are rejected. This is not a
 folder or model deletion tool. Up to 500 files may be selected per batch; narrow
 the filter for larger folders. No generation or model scan is triggered.
+
+Moving to the trash uses the same admission as permanent deletion (all paths validated
+first, idle generation, identity checks right before the move); the file is moved
+with a no-overwrite rename into the trash `files/` folder after its `.trashinfo`
+record has reserved the name, and moved back if anything else appears under that name.
 
 Native code blocks deletion while generation/preparation or RefMod export is active
 and validates all paths before deleting any. An uncertain RefMod submission keeps

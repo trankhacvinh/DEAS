@@ -53,6 +53,7 @@ pub mod api;
 pub use api::native_negotiate_api;
 pub(crate) mod host_memory;
 pub mod jobs;
+pub mod jobs_clip_refine;
 pub mod jobs_face_refine;
 pub mod jobs_music;
 pub mod jobs_sam3;
@@ -60,12 +61,13 @@ pub mod jobs_sam3_video;
 pub mod jobs_video;
 pub mod jobs_video_post;
 pub use jobs::{
-    native_auto_refine, native_dial_catalog, native_dial_preset_load, native_dial_preset_save,
-    native_dial_presets, native_h3_refmod_cancel, native_h3_refmod_status, native_h3_refmod_submit,
-    native_h3_refmods, native_h3_session, native_h3_video_prepare, native_h3_video_upload,
-    native_input_upload, native_job_current, native_job_export, native_job_output,
-    native_job_prepare, native_job_status, native_job_submit, native_jobs_history,
-    native_jobs_history_outputs, native_logs_history_error, native_ltx_session, native_mask_upload,
+    native_auto_refine, native_dial_catalog, native_dial_make_models, native_dial_make_status,
+    native_dial_make_submit, native_dial_preset_load, native_dial_preset_save, native_dial_presets,
+    native_h3_refmod_cancel, native_h3_refmod_status, native_h3_refmod_submit, native_h3_refmods,
+    native_h3_session, native_h3_video_prepare, native_h3_video_upload, native_input_upload,
+    native_job_current, native_job_export, native_job_output, native_job_prepare,
+    native_job_status, native_job_submit, native_jobs_history, native_jobs_history_outputs,
+    native_logs_history_error, native_ltx_session, native_mask_upload,
     native_workbench_cancel_pending, native_workbench_current, native_workbench_interrupt_running,
     native_workbench_poll, native_workbench_run, native_workbench_stop,
 };
@@ -76,8 +78,15 @@ pub mod model_check;
 pub mod model_families;
 pub mod movie_mix;
 pub mod movie_stitch;
+pub mod tve_finish;
+pub use tve_finish::{
+    native_tve_finish_cancel, native_tve_finish_inspect, native_tve_finish_pick_watermark,
+    native_tve_finish_plan, native_tve_finish_preview, native_tve_finish_start,
+    native_tve_finish_status,
+};
 pub mod movie_store;
 pub mod music_source;
+pub(crate) mod ram_reserve;
 pub mod recipe_prerequisites;
 pub mod wildcard;
 mod wildcard_packs;
@@ -91,9 +100,11 @@ pub use wildcard::{
 };
 pub use window_mode::{native_logs_window_error, native_window_read, native_window_write};
 pub mod backend;
+#[cfg(target_os = "linux")]
+pub(crate) mod backend_scope;
 pub use backend::{
     native_backend_gpus, native_backend_set_gpu, native_backend_start, native_backend_status,
-    native_backend_stop, native_backend_test,
+    native_backend_stop, native_backend_test, native_free_memory,
 };
 pub mod hardware;
 pub use hardware::native_detect_hardware;
@@ -109,24 +120,39 @@ pub mod directory;
 pub use directory::{native_json_open, native_json_save, native_pick_directory};
 pub mod media;
 mod media_delete;
-pub use media_delete::native_media_delete;
+pub use media_delete::{
+    native_media_delete, native_media_trash, native_media_trash_list, native_media_trash_open,
+    native_media_trash_restore,
+};
 pub mod media_export;
-pub use media_export::native_media_export_clean;
+pub use media_export::{native_media_export_clean, native_media_export_clean_many};
+pub mod media_index;
 pub mod media_metadata;
+pub use media_index::{
+    native_media_index_cancel, native_media_index_get, native_media_index_query,
+    native_media_index_restore, native_media_index_scan, native_media_index_set,
+    native_media_index_status,
+};
 mod media_reference;
 pub use media::{
-    native_media_copy_in, native_media_describe, native_media_list, native_media_paste,
+    native_media_copy_in, native_media_describe, native_media_folder_create,
+    native_media_folder_rename, native_media_list, native_media_move, native_media_paste,
     native_media_reveal, native_media_save_derived, native_media_star, native_media_star_notice,
     native_media_star_status, native_media_thumbnail, native_media_unstar,
 };
 pub use media_metadata::native_media_metadata;
-pub use media_reference::{native_media_audio_peaks, native_media_reference_thumbnail};
+pub use media_reference::{
+    native_media_audio_peaks, native_media_filmstrip, native_media_reference_thumbnail,
+};
 pub mod token_page;
 pub use token_page::{
     native_open_civitai_creator, native_open_civitai_model, native_open_token_page,
 };
 pub mod app_update;
-pub use app_update::{cleanup_previous_update, native_app_restart, native_app_update};
+pub use app_update::{
+    cleanup_previous_update, native_app_restart, native_app_update, native_installed_app_version,
+    native_update_docs,
+};
 pub mod repo;
 pub use repo::{
     native_open_releases, native_open_repo, native_repo_star, native_repo_stars,

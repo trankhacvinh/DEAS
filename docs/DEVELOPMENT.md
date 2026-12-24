@@ -31,7 +31,7 @@ The locally built executable is `artifacts/deas-linux-amd64`. Launch it directly
 ./artifacts/deas-linux-amd64
 ```
 
-Before initializing GTK/WebKit on Linux, DEAS keeps WebKit's GPU renderer usable on NVIDIA Wayland (`__NV_DISABLE_EXPLICIT_SYNC=1`) and tries Wayland, then X11. No launcher or environment variable is required. Explicit `__NV_DISABLE_EXPLICIT_SYNC`, `WEBKIT_DISABLE_DMABUF_RENDERER` and `GDK_BACKEND` overrides are preserved, so users can fall back to CPU rendering (`WEBKIT_DISABLE_DMABUF_RENDERER=1`) or select a specific display backend. These defaults affect only DEAS and its children, not desktop/system settings. Linux video plays through embedded libmpv, loaded at runtime (`libmpv.so.2`, override with `DEAS_LIBMPV`), so libmpv is a Linux runtime requirement. Audio still plays in WebKit, which aborts the page on media when the host lacks the GStreamer `good` plugins; DEAS compiles in the ones it needs and enables only those the host does not provide ([details](../src-tauri/gstreamer/README.md)).
+Before initializing GTK/WebKit on Linux, DEAS keeps WebKit's GPU renderer usable on NVIDIA Wayland (`__NV_DISABLE_EXPLICIT_SYNC=1`) and tries Wayland, then X11. No launcher or environment variable is required. Explicit `__NV_DISABLE_EXPLICIT_SYNC`, `WEBKIT_DISABLE_DMABUF_RENDERER` and `GDK_BACKEND` overrides are preserved, so users can fall back to CPU rendering (`WEBKIT_DISABLE_DMABUF_RENDERER=1`) or select a specific display backend. On NVIDIA hosts one bounded `nvidia-smi` free-VRAM probe at startup additionally disables the DMA-BUF renderer by itself when the least-free GPU sits below a 512 MiB floor — the 2026-12-13 reproduction froze the whole desktop when external load exhausted VRAM underneath it — and logs the decision; `WEBKIT_DISABLE_DMABUF_RENDERER=0` forces GPU rendering back. These defaults affect only DEAS and its children, not desktop/system settings. Linux video plays through embedded libmpv, loaded at runtime (`libmpv.so.2`, override with `DEAS_LIBMPV`), so libmpv is a Linux runtime requirement. Audio still plays in WebKit, which aborts the page on media when the host lacks the GStreamer `good` plugins; DEAS compiles in the ones it needs and enables only those the host does not provide ([details](../src-tauri/gstreamer/README.md)).
 
 It embeds the frontend and does not require a Vite server. It still requires compatible Linux system/webview libraries; this is not yet a signed portable AiO release. See [verification and limitations](VERIFICATION.md).
 
@@ -48,6 +48,18 @@ python tools/verify_downloads.py http://127.0.0.1:1420
 python tools/verify_languages.py http://127.0.0.1:1420
 python tools/verify_lora_strength_input.py
 ```
+
+## Local Windows executable
+
+`build-windows.cmd` builds the frontend, the release binary and the NSIS installer, then copies the raw executable to `artifacts\deas-windows-x86_64.exe` (x86_64) or `artifacts\deas-windows-arm64.exe` (ARM64). It auto-detects the host architecture from `PROCESSOR_ARCHITEW6432` and `PROCESSOR_ARCHITECTURE`, falling back to the Rust host triple (`rustc -vV`) and then `node -p "process.arch"`; pass `--arch x64`, `--arch x86_64`, `--arch arm64` or `--arch aarch64` to override. `--bundle` adds the NSIS installer and `--release` stages a fresh Windows-only version folder under `artifacts\releases\v<version>\` (raw executable, NSIS installer, portable ZIP and `SHA256SUMS`). The flags compose in any order and unknown flags are rejected with a usage error. A `--arch` triple different from the detected host cross-builds with `cargo --target` and reads artifacts from `target\<triple>\release\`; a native build reads from `target\release\`.
+
+Windows 11 ARM64 (`aarch64-pc-windows-msvc`) needs the native ARM64 toolchain: the MSVC ARM64 build tools, the Windows 11 SDK, LLVM/Clang (Visual Studio's *C++ Clang Compiler for Windows* component or standalone LLVM — `ring` needs `clang` to assemble its `aarch64` objects, and `build-windows.cmd` automatically searches Visual Studio's LLVM directory when `clang` is not already on `PATH`), plus the Rust `aarch64-pc-windows-msvc` target (`rustup target add aarch64-pc-windows-msvc`). Build it with:
+
+```bat
+build-windows.cmd --arch arm64
+```
+
+or let the script auto-detect the ARM64 host and run `build-windows.cmd` with no arguments; the result is `artifacts\deas-windows-arm64.exe`. The Node.js, Rust and WebView2 prerequisites from [getting started](GETTING-STARTED.md#before-you-start) apply as on x86_64. The Linux `build-linux.sh --release` cross-builds only the x86_64 `deas.exe` with `cargo xwin`; the ARM64 executable comes from `build-windows.cmd` on Windows.
 
 ## Cross-platform paths
 

@@ -34,3 +34,21 @@ Official references: [RunPod Pods](https://docs.runpod.io/pods), [Network volume
 Open the same HTTPS connection URL with path /files/. Basic authentication is shared with the desktop. Upload media to the default ComfyUI input directory (2 GiB per file, no overwrite, 1 GiB free-space reserve). Download completed media from the default output directory, including nested folders. The service does not access models, arbitrary paths, credentials, or relocated input/output folders, and does not expose an additional port. It does not validate media contents; files remain data, not executable uploads. Listing is bounded to 1000 media files, 5000 visited entries and eight subdirectory levels. Wait until generation has finished before downloading; no snapshot of a file still being written is promised. Interrupting the Pod can leave a hidden incomplete upload; do not delete unrelated files. There is no browser deletion or upload resume in this first version.
 
 For the first authorized live GPU session, use the [acceptance checklist](RUNPOD-ACCEPTANCE.md). Future packaging runs originate from merged `main` to avoid duplicate branch/merge builds. The image digest in a successful workflow summary identifies a candidate, never a stable release.
+
+## Updating an existing volume to the v0.4.30 candidate
+
+A new container image updates the application, not an already provisioned environment.
+The startup script deliberately leaves a retained environment and its models/media intact.
+Back up the volume and export important results before switching images; retain the
+previous immutable image for rollback. Do not attach a single volume to two live Pods.
+
+The v0.4.30 candidate follows the upstream modern NVIDIA Torch 2.15 / CUDA 13.4
+profile. The dependency-only seed uses release-time ComfyUI and DaSiWa source
+revisions, not a mutable branch. Fresh GPU acceptance is required. An old approved
+CUDA 13.0 environment is not silently reinstalled, replaced, or re-approved.
+Use the native, explicitly confirmed environment repair/update flow if requested by
+DEAS; stop and preserve the volume if compatibility checks fail. A different GPU may
+require a newly approved runtime profile. Do not delete the environment to bypass
+these checks. A newly built image does not establish compatibility of an older volume.
+
+Pre-merge pull requests run frontend/layout, cloud-native tests and the desktop smoke without publishing a container. Only merged main builds and publishes a seed candidate.

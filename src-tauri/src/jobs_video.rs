@@ -9,6 +9,14 @@ pub(crate) const FAMILIES: [&str; 4] = ["ltx-2", "wan", "minimax-h3", "minimax-h
 pub(crate) fn is_h3(family: &str) -> bool {
     family == "minimax-h3" || family == "minimax-h3-hyperflow"
 }
+
+pub(crate) fn is_ltx(family: &str) -> bool {
+    family == "ltx-2"
+}
+
+pub(crate) fn is_wan(family: &str) -> bool {
+    family == "wan"
+}
 const FIELDS: [&str; 17] = [
     "recipeId",
     "version",
@@ -95,8 +103,11 @@ const H3_INPUT_SCALING: [&str; 7] = [
     "Long side with divisible crop",
 ];
 /// Every class the three graphs can emit; prepare() checks each against object_info.
-pub(crate) const VIDEO_NODES: [&str; 42] = [
+pub(crate) const VIDEO_NODES: [&str; 45] = [
+    "DEAS_H3ClipLoad",
     "DEAS_H3StreamVideoSave",
+    "DEAS_LTXStreamVideoSave",
+    "DEAS_WanStreamVideoSave",
     "ModelPreviewOverrideKJ",
     "DaSiWaH3TiledUpscale",
     "DaSiWaH3HiResRegenerate",
@@ -186,14 +197,37 @@ pub(crate) fn dial_blend_steps(steps: u64) -> u64 {
 }
 
 /// Whether the bounded streaming decode path is available for this intent at all (same rules as
-/// the `streamDecode` validation in `validate`). Host-memory admission uses it only to word its
-/// advice - it never changes which path a job takes.
-pub(crate) fn h3_stream_candidate(i: &Value) -> bool {
+/// the `streamDecode` validation in `validate`). Host-memory admission uses it to word its advice;
+/// P-02a automatic activation (owner decision 2026-12-15) uses it at prepare time to decide when
+/// the bounded path activates by itself under memory pressure. H3 rides latent upscale/regenerate
+/// (the incident's scope); LTX and Wan ride every full-timeline row (P-02b2/P-02c2) - all laws
+/// exclude segment export and full-IMAGE post-processing.
+pub(crate) fn stream_candidate(i: &Value) -> bool {
+    let family = i["family"].as_str().unwrap_or_default();
+    // A saved clip's refine pass is always streamed; it has no switch to turn on.
+    if crate::jobs_clip_refine::is_clip_refine(i) {
+        return false;
+    }
+    let post = i.get("videoPost");
+    let scoped = if is_h3(family) {
+        i.get("latentUpscale").is_some() || post.is_some()
+    } else if is_ltx(family) || is_wan(family) {
+        true
+    } else {
+        return false;
+    };
+    // Wan has no continuity concept; H3 and LTX exclude segment export.
+    let continuity = if is_h3(family) {
+        Some(&i["h3"])
+    } else if is_ltx(family) {
+        Some(&i["ltx"])
+    } else {
+        None
+    };
     is_video(i)
-        && is_h3(i["family"].as_str().unwrap_or_default())
-        && i.get("latentUpscale").is_some()
-        && i["h3"]["continuity"]["outputMode"] != "segment"
-        && i.get("videoPost").is_none()
+        && scoped
+        && continuity.is_none_or(|c| c["continuity"]["outputMode"] != "segment")
+        && post.is_none_or(crate::jobs_video_post::post_streamable)
         && i.get("faceRefine").is_none()
         && !matches!(
             i["output"]["container"].as_str(),
@@ -201,11 +235,39 @@ pub(crate) fn h3_stream_candidate(i: &Value) -> bool {
         )
 }
 
+/// The fused bounded decode-to-encoder savers (P-02a–c): `streamDecode` on a row without a TVE chain.
+pub(crate) fn stream_decode(i: &Value) -> bool {
+    crate::jobs_clip_refine::is_clip_refine(i)
+        || (i["streamDecode"] == true && i.get("videoPost").is_none())
+}
+
+/// P-02d: `streamDecode` on a row with a (streamable) TVE chain bounds the processed output instead:
+/// the decode stays the house one, saver "7" runs the chain window by window from those frames.
+pub(crate) fn stream_post(i: &Value) -> bool {
+    i["streamDecode"] == true && i.get("videoPost").is_some()
+}
+
+/// Turns the house saver "7" (fed the un-processed frames by `post_with_context`) into the
+/// windowed post saver behind the baseline `B7` filename. Encoding/naming settings are kept.
+fn stream_post_saver(g: &mut Value, i: &Value) -> Result<(), String> {
+    if g["7"]["class_type"] != "DaSiWa_EnhancedVideoCombine" || g.get("B7").is_none() {
+        return Err("Streamed post-processing needs the house saver 7 and the baseline B7".into());
+    }
+    let inputs = g["7"]["inputs"].as_object_mut().unwrap();
+    inputs.remove("pingpong");
+    inputs.remove("pass_frames");
+    inputs.insert("baseline".into(), json!(["B7", 1]));
+    g["7"]["class_type"] = json!(crate::jobs_video_post::POST_STREAM_SAVER);
+    crate::jobs_video_post::stream_models(g, &i["videoPost"]);
+    Ok(())
+}
+
 pub(crate) fn is_video(intent: &Value) -> bool {
     intent["recipeId"] == "video-generation"
         || crate::jobs_video_post::is_enhance(intent)
         || is_join(intent)
         || crate::jobs_face_refine::is_face_refine(intent)
+        || crate::jobs_clip_refine::is_clip_refine(intent)
 }
 
 pub(crate) fn is_join(intent: &Value) -> bool {
@@ -655,13 +717,21 @@ fn continuation_window_start(i: &Value) -> Option<u64> {
     Some(source - overlap)
 }
 
+/// One rack row does something when it is on and carries a non-zero strength
+/// (`MAIDialRack.execute` drops the rest). One home: the compile-side `active_dials` below
+/// and the queue door's dial-file wall (`fill_plane::check_dial_rack_files`) both read this
+/// predicate, so the wall stats exactly the rows the rack would load.
+pub(crate) fn dial_row_active(r: &Value) -> bool {
+    r["on"] != false && r["strength"].as_f64().is_some_and(|s| s != 0.0)
+}
+
 /// Rack rows that do something: on, with a non-zero strength (`MAIDialRack.execute` drops the rest).
 fn active_dials(i: &Value) -> impl Iterator<Item = &Value> {
     i["dials"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|r| r["on"] != false && r["strength"].as_f64().is_some_and(|s| s != 0.0))
+        .filter(|r| dial_row_active(r))
 }
 
 /// An active row carries a time curve (strength over clip time).
@@ -670,10 +740,26 @@ fn dial_curves(i: &Value) -> bool {
 }
 
 pub(crate) fn dial_file(s: &str) -> bool {
-    s.strip_prefix("dials/")
-        .is_some_and(|rest| !rest.is_empty())
-        && model_name(s)
-        && s.to_ascii_lowercase().ends_with(".safetensors")
+    // Owner ruling 2026-12-17: a BARE name is legal and resolves to the seat — the files
+    // stay in the loras folder for the dial designer's intent, the author does not fight
+    // the path grammar. `dials/<name>` stays legal and unchanged.
+    if let Some(rest) = s.strip_prefix("dials/") {
+        return !rest.is_empty()
+            && model_name(s)
+            && s.to_ascii_lowercase().ends_with(".safetensors");
+    }
+    !s.contains('/') && model_name(s) && s.to_ascii_lowercase().ends_with(".safetensors")
+}
+
+/// The seat form of a dial name: `dials/<name>` verbatim, a bare name prefixed. Every
+/// consumer (the emitted rack rows, the still rack, the loras-seat stat) reads this, so a
+/// bare name and its seat form are ONE file to the shelf law.
+pub(crate) fn dial_ref(s: &str) -> String {
+    if s.starts_with("dials/") {
+        s.to_owned()
+    } else {
+        format!("dials/{s}")
+    }
 }
 
 /// One rack row, mirroring the pack's `presets.py::preset_rows` and `timecurve.py::check_spec`
@@ -701,7 +787,7 @@ pub(crate) fn validate_dial_row(r: &Value) -> Result<(), String> {
         return Err("Invalid dials: a row is {dial, strength, on?, time?}".into());
     }
     if !r["dial"].as_str().is_some_and(dial_file) {
-        return Err("Invalid dials: dial must be a .safetensors file inside dials/ (forward slashes, no traversal)".into());
+        return Err("Invalid dials: dial must be a .safetensors file inside dials/ (forward slashes, no traversal) - a BARE name (no slash) is legal and resolves to dials/<name>".into());
     }
     if !finite(&r["strength"], -DIAL_LEVEL, DIAL_LEVEL) {
         return Err(format!(
@@ -772,9 +858,12 @@ fn validate_dials(i: &Value, family: &str) -> Result<(), String> {
         return Ok(());
     };
     // HyperFlow Flash is the H3 stack with its own loader and schedule; the Dial Rack takes it as MiniMax H3.
+    // Arm-aware wall (owner law): the rack rides MiniMax H3 video rows OR the
+    // `h3Edit.ref2img` Director still arm — one family wall, both arms named.
     if !is_h3(family) {
         return Err(
-            "Invalid dials: dials are experimental and run on MiniMax H3 video only".into(),
+            "Invalid dials: dials are experimental and run on MiniMax H3 video or the h3Edit.ref2img still-image arm only"
+                .into(),
         );
     }
     let rows = dials
@@ -829,6 +918,34 @@ fn validate_dials(i: &Value, family: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The STILL arm's rack law — `validate_dials` with the arm corrections. The family
+/// wall, the row-count cap and the per-row grammar keep their ONE homes in this file
+/// (the `is_h3` wall, `DIAL_ROWS`, `validate_dial_row`); the still correction is the
+/// clip clock: a `time` curve is sampled against a clip's clock, and a still has no
+/// clip, so ANY row carrying `time` refuses by name — active or not, because the
+/// still arm has no curve machinery at all (owner ruling: time curves need a video
+/// clip clock).
+pub(crate) fn validate_still_dials(i: &Value) -> Result<(), String> {
+    let Some(dials) = i.get("dials") else {
+        return Ok(());
+    };
+    if !is_h3(i["family"].as_str().unwrap_or_default()) {
+        return Err(
+            "Invalid dials: dials are experimental and run on MiniMax H3 video or the h3Edit.ref2img still-image arm only"
+                .into(),
+        );
+    }
+    let rows = dials
+        .as_array()
+        .filter(|rows| rows.len() <= DIAL_ROWS)
+        .ok_or(format!("Invalid dials: a list of at most {DIAL_ROWS} rows"))?;
+    rows.iter().try_for_each(validate_dial_row)?;
+    if rows.iter().any(|row| row.get("time").is_some()) {
+        return Err("Invalid dials: time curves need a video clip clock; the still-image arm has no clip to sample them against - drop the time curves, or run the rack on a MiniMax H3 video row".into());
+    }
+    Ok(())
+}
+
 /// The `rack` input of `MAIDialRack` (`execute` reads a JSON list of `{dial, strength, on?, time?}`
 /// rows): the active rows only, each curve in the sampled clip's own seconds. Curves are authored
 /// in whole-piece seconds, so a continued segment's window gets them shifted by its start.
@@ -844,7 +961,7 @@ fn dial_rack(i: &Value) -> Option<String> {
     };
     let rows: Vec<Value> = active_dials(i)
         .map(|r| {
-            let mut row = json!({"dial":r["dial"],"strength":r["strength"]});
+            let mut row = json!({"dial":dial_ref(r["dial"].as_str().unwrap_or_default()),"strength":r["strength"]});
             if let Some(t) = r.get("time") {
                 let points = if offset == 0.0 {
                     t["points"].clone()
@@ -874,9 +991,22 @@ fn dial_rack(i: &Value) -> Option<String> {
     (!rows.is_empty()).then(|| Value::Array(rows).to_string())
 }
 
+/// The STILL arm's `MAIDialRack` `rack` input: the active rows only, serialized
+/// exactly as the node reads them. A still row cannot carry a time curve
+/// (`validate_still_dials` refuses them - there is no clip clock), so the
+/// emitted rows are `{dial, strength}` and the curve/blend machinery never
+/// fires. `None` without an active row.
+pub(crate) fn still_dial_rack(i: &Value) -> Option<String> {
+    let rows: Vec<Value> = active_dials(i)
+        .map(|r| json!({"dial": dial_ref(r["dial"].as_str().unwrap_or_default()), "strength": r["strength"]}))
+        .collect();
+    (!rows.is_empty()).then(|| Value::Array(rows).to_string())
+}
+
 /// prepare() must look up the pinned clip's frame count before compiling this intent.
 pub(crate) fn needs_source_frames(i: &Value) -> bool {
     is_video(i)
+        && !crate::jobs_clip_refine::is_clip_refine(i)
         && i["family"] == "minimax-h3"
         && (((i.get("latentUpscale").is_some() || i["videoPost"].get("derope").is_some())
             && i["h3"]["continuity"]["capture"] == true
@@ -1671,14 +1801,31 @@ pub(crate) fn validate(i: &Value) -> Result<&str, String> {
         if stream != &json!(true) {
             return Err("streamDecode must be true or omitted".into());
         }
-        if !is_h3(family) || i.get("latentUpscale").is_none() {
-            return Err("streamDecode requires H3 latent upscale or regenerate".into());
+        if !is_h3(family) && !is_ltx(family) && !is_wan(family) {
+            return Err("streamDecode requires MiniMax H3, LTX or Wan video rows".into());
         }
-        if i["h3"]["continuity"]["outputMode"] == "segment" {
+        // P-02d: with a TVE chain the bound is the processed output, so H3 needs no upscale then.
+        if is_h3(family) && i.get("latentUpscale").is_none() && i.get("videoPost").is_none() {
+            return Err("streamDecode requires H3 latent upscale or regenerate, or a streamable TVE post chain".into());
+        }
+        // Wan has no continuity concept; H3 and LTX exclude segment export.
+        let stream_continuity = if is_h3(family) {
+            Some(&i["h3"])
+        } else if is_ltx(family) {
+            Some(&i["ltx"])
+        } else {
+            None
+        };
+        if stream_continuity.is_some_and(|c| c["continuity"]["outputMode"] == "segment") {
             return Err("streamDecode requires the full timeline; new-segment decode needs the pack's exact crop and audio wiring".into());
         }
-        if i.get("videoPost").is_some() || i.get("faceRefine").is_some() {
-            return Err("streamDecode cannot run full-IMAGE post-processing (TVE, De-rope, Seamless loop or Face Refine)".into());
+        if i.get("faceRefine").is_some() {
+            return Err("streamDecode cannot run Face Refine: full-IMAGE post-processing needs the whole decoded clip".into());
+        }
+        if i.get("videoPost")
+            .is_some_and(|p| !crate::jobs_video_post::post_streamable(p))
+        {
+            return Err("streamDecode streams only model upscale or RelayVSR with optional RIFE; RTX refine/frame generation, Seamless loop and De-rope are full-IMAGE stages that need the whole clip".into());
         }
         if matches!(
             i["output"]["container"].as_str(),
@@ -1956,6 +2103,9 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
     if crate::jobs_face_refine::is_face_refine(i) {
         return crate::jobs_face_refine::compile(i);
     }
+    if crate::jobs_clip_refine::is_clip_refine(i) {
+        return crate::jobs_clip_refine::compile(i);
+    }
     if crate::jobs_video_post::is_enhance(i) {
         return crate::jobs_video_post::compile_enhance(i);
     }
@@ -1964,6 +2114,9 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
         "wan" => wan(i)?,
         _ => h3(i),
     };
+    if stream_post(i) {
+        stream_post_saver(&mut graph, i)?;
+    }
     if let Some(data) = transition_data(i)? {
         transition_graph(&mut graph, &data);
     }
@@ -2016,7 +2169,7 @@ pub(crate) fn compile(i: &Value) -> Result<Value, String> {
 /// LoRAs, then the experimental Dial Rack (H3 only), then the Options patches, then the family's
 /// feed-forward chunking; returns the final model link.
 /// `clip` is `None` for model-only chains (Wan high/low, H3).
-fn model_chain(
+pub(crate) fn model_chain(
     g: &mut Value,
     prefix: &str,
     mut model: Value,
@@ -2190,6 +2343,8 @@ fn post_with_context(
     context: Option<(Value, u64, u64)>,
 ) -> (Value, Value, Option<Value>) {
     match i.get("videoPost") {
+        // The streamed saver runs the chain itself, behind its own lazy baseline gate.
+        Some(_) if stream_post(i) => (images, frame_rate, audio),
         Some(p) => {
             let looped = p.get("loop").is_some();
             let (images, audio) =
@@ -2469,14 +2624,18 @@ fn ltx(i: &Value) -> Value {
             (video, audio) = (json!(["CA", 0]), json!(["CA", 1]));
         }
     }
+    // P-02b2: the stream arm rides latents - the baseline leg's latent is captured here while it
+    // is still the pre-upscale value (B7 exists only with latent upscale in stream scope).
+    let mut stream_baseline: Option<Value> = None;
     if let Some(u) = i.get("latentUpscale") {
         decode(&mut g, "B6", video.clone(), json!(["V", 0]), i);
+        stream_baseline = Some(video.clone());
         g["UML"] =
             json!({"class_type":"LatentUpscaleModelLoader","inputs":{"model_name":u["model"]}});
         g["U"] = json!({"class_type":"LTXVLatentUpsampler","inputs":{"samples":video,"upscale_model":["UML",0],"vae":["V",0]}});
         video = json!(["U", 0]);
     }
-    decode(&mut g, "6", video, json!(["V", 0]), i);
+    decode(&mut g, "6", video.clone(), json!(["V", 0]), i);
     g["AD"] =
         json!({"class_type":"LTXVAudioVAEDecode","inputs":{"samples":audio,"audio_vae":["AV",0]}});
     let trimmed = trim(&mut g, "TR", "6");
@@ -2508,6 +2667,36 @@ fn ltx(i: &Value) -> Value {
             i["frameRate"].clone(),
             i,
         );
+    }
+    if stream_decode(i) {
+        // Keep the exact house encoding/naming settings; the stream node decodes the video pixels
+        // and the full-timeline audio itself, so the eager decode/audio legs die and the savers
+        // ride latents. Baseline-first ordering stays: B7 feeds 7's baseline.
+        let savers: Vec<(&str, Value)> = vec![
+            ("7", video.clone()),
+            ("B7", stream_baseline.unwrap_or_else(|| video.clone())),
+        ];
+        for (id, samples) in savers {
+            if g.get(id).is_none() {
+                continue;
+            }
+            let saver = &mut g[id];
+            saver["class_type"] = json!("DEAS_LTXStreamVideoSave");
+            let inputs = saver["inputs"].as_object_mut().unwrap();
+            inputs.remove("images");
+            inputs.remove("audio");
+            inputs.remove("pingpong");
+            inputs.remove("pass_frames");
+            inputs.insert("samples".into(), samples);
+            inputs.insert("vae".into(), json!(["V", 0]));
+            inputs.insert("audio_vae".into(), json!(["AV", 0]));
+        }
+        if g.get("B7").is_some() {
+            g["7"]["inputs"]["baseline"] = json!(["B7", 1]);
+        }
+        for id in ["6", "TR", "AD", "B6", "TRB"] {
+            g.as_object_mut().unwrap().remove(id);
+        }
     }
     g
 }
@@ -2595,6 +2784,22 @@ fn wan(i: &Value) -> Result<Value, String> {
     if needs_post_baseline(i) {
         baseline_combine(&mut g, json!(["6", 0]), None, i["frameRate"].clone(), i);
     }
+    if stream_decode(i) {
+        // Keep the exact house encoding/naming settings; the Wan stream saver decodes the video
+        // pixels itself (the adapter replicates its stock window loop), so the eager decode leg
+        // dies and the saver rides the KL latent. Wan rows are video-only and stream scope never
+        // has a baseline product (needs_post_baseline requires the excluded post-processing).
+        let saver = &mut g["7"];
+        saver["class_type"] = json!("DEAS_WanStreamVideoSave");
+        let inputs = saver["inputs"].as_object_mut().unwrap();
+        inputs.remove("images");
+        inputs.remove("audio");
+        inputs.remove("pingpong");
+        inputs.remove("pass_frames");
+        inputs.insert("samples".into(), json!(["KL", 0]));
+        inputs.insert("vae".into(), json!(["V", 0]));
+        g.as_object_mut().unwrap().remove("6");
+    }
     Ok(g)
 }
 
@@ -2673,6 +2878,33 @@ pub(crate) fn h3_schedule(
             json!(["SS", 0])
         }
     }
+}
+
+/// REF2VA reference pictures (input-relative files) in the Director's `<Picture N>` order: its
+/// timeline items (references, then media) sorted by slot, then position, images only.
+pub(crate) fn h3_reference_pictures(i: &Value) -> Vec<Value> {
+    let h = &i["h3"];
+    if h["mode"] != "REF2VA" {
+        return Vec::new();
+    }
+    let references = h["references"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| (&r["slot"], json!("image"), &r["image"]));
+    let media = h["media"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| (&m["slot"], m["type"].clone(), &m["file"]));
+    let mut pictures: Vec<(i64, usize, Value)> = references
+        .chain(media)
+        .enumerate()
+        .filter(|(_, (_, kind, file))| kind == "image" && file.is_string())
+        .map(|(n, (slot, _, file))| (slot.as_i64().unwrap_or(n as i64), n, file.clone()))
+        .collect();
+    pictures.sort_by_key(|(slot, n, _)| (*slot, *n));
+    pictures.into_iter().map(|(_, _, file)| file).collect()
 }
 
 fn h3(i: &Value) -> Value {
@@ -2814,6 +3046,7 @@ fn h3(i: &Value) -> Value {
             sampling,
             f,
             (json!(["C", 0]), json!(["V", 0])),
+            &h3_reference_pictures(i),
         );
     }
     if upscale && refining {
@@ -2863,7 +3096,12 @@ fn h3(i: &Value) -> Value {
     // With latent upscale the saver's audio comes from the upscale decode: pass it through the gate
     // too, else saver 7 pulls the upscale (and everything before it) ahead of the baseline B7.
     let audio = match audio {
-        Some(a) if upscale && !segment_capture && g["PG"]["inputs"].get("audio").is_none() => {
+        Some(a)
+            if upscale
+                && !segment_capture
+                && g.get("PG").is_some()
+                && g["PG"]["inputs"].get("audio").is_none() =>
+        {
             g["PG"]["inputs"]["audio"] = a;
             Some(json!(["PG", 1]))
         }
@@ -2933,7 +3171,7 @@ fn h3(i: &Value) -> Value {
         "7"
     };
     g["P"] = json!({"class_type":"DaSiWaH3ContinuityPublish","inputs":{"filename":[exporter,1],"ticket":["SP",2]}});
-    if i["streamDecode"] == true {
+    if stream_decode(i) {
         // Keep the exact house encoding/naming settings; no IMAGE or eager audio can pull U before B7.
         for (id, samples) in [("B7", json!(["SP", 0])), ("7", json!(["U", 0]))] {
             let saver = &mut g[id];
@@ -2981,6 +3219,9 @@ pub(crate) fn requirements(i: &Value) -> Vec<(&'static str, Vec<&str>)> {
     }
     if crate::jobs_face_refine::is_face_refine(i) {
         return crate::jobs_face_refine::requirements(i);
+    }
+    if crate::jobs_clip_refine::is_clip_refine(i) {
+        return crate::jobs_clip_refine::requirements(i);
     }
     if crate::jobs_video_post::is_enhance(i) {
         return crate::jobs_video_post::requirements(&i["videoPost"]);
@@ -3077,7 +3318,13 @@ pub(crate) fn requirements(i: &Value) -> Vec<(&'static str, Vec<&str>)> {
     }
     required.extend(crate::jobs_video_post::requirements(&i["videoPost"]));
     // Dial files live in models/loras/dials, so the backend lists them with the LoRAs.
-    let dials: Vec<&str> = active_dials(i).filter_map(|r| r["dial"].as_str()).collect();
+    // Only SEAT-FORM names ride the prepare prerequisite: a bare name is proven by the
+    // queue's dial-file stat wall (check_dial_rack_files), and the backend's loras list
+    // spells the seat, so a bare name here would be a false refusal.
+    let dials: Vec<&str> = active_dials(i)
+        .filter_map(|r| r["dial"].as_str())
+        .filter(|name| name.starts_with("dials/"))
+        .collect();
     if !dials.is_empty() {
         required.push(("loras", dials));
     }

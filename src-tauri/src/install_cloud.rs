@@ -198,6 +198,15 @@ mod tests {
         assert!(!plan.can_execute);
         assert!(plan.hardware.is_none());
         assert_eq!(plan.torch, Some(torch_profile::modern_nvidia()));
+        let live = Hardware {
+            vendor: "NVIDIA".into(),
+            name: "NVIDIA test GPU".into(),
+            uuid: "GPU-fixture".into(),
+            driver_version: "615.1".into(),
+            compute_capability: "12.0".into(),
+        };
+        assert_eq!(plan.torch, Some(torch_profile::select(&live).unwrap()));
+        assert_eq!(plan.torch.as_ref().unwrap().cuda.as_deref(), Some("13.4"));
         assert!(pin(&plan.request.comfy_ref));
         assert!(!pin("main"));
     }

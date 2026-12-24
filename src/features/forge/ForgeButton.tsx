@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { invoke } from '@tauri-apps/api/core';
 import type { WildcardRules } from '../../lib/wildcard';
 import { useI18n } from '../../i18n/I18nProvider';
-import { cancelForge, forgeError, forgeH3, forgeModels, labelCharacters, nativeForgeCancel, nativeForgeWrite, nativeTarget, nativeWriteModel, readCast, writePrompt, type ForgeModels, type H3Continuity, type H3Reference, type NativeSegment } from '../../lib/forge';
+import { cancelForge, forgeError, forgeH3, forgePicture, forgeModels, labelCharacters, nativeForgeCancel, nativeForgeWrite, nativeTarget, nativeWriteModel, readCast, writePrompt, type ForgeModels, type H3Continuity, type H3Reference, type NativeSegment } from '../../lib/forge';
 import { isString, readPref, usePref } from '../../lib/preferences';
 import { discoverLlmModels, hasLlmConfiguration, requestLlmSetup } from '../../lib/llm';
 import { checkModel } from '../../lib/modelCheck';
@@ -77,7 +77,7 @@ export function useForgeModels(endpoint: string, root?: string, active = true, n
   return { check, list, error, load, rev, usable, model: current, settledModel: settled.current, serverOnly: !nodepack && !localGguf, setModel };
 }
 
-/** `advice` off drops the compatibility note under the picker (the hammer overlay stays compact). */
+/** `advice` off drops the compatibility note under the picker (the hammer overlay and the Prompt Forge tab stay clean; Chat keeps it). */
 export function ModelSelect({ forge, advice = true }: { forge: ReturnType<typeof useForgeModels>; advice?: boolean }) {
   const { t } = useI18n();
   return <label className="forge-field"><span>{t('forge.model')}</span>
@@ -124,18 +124,19 @@ export function ForgeButton({ endpoint, root, dialect, value, image, onApply, on
     }
     busyCallback.current?.(false);
   }, []);
-  // A draft fits only the run it was written for: mode, duration, canvas, references and model (as the Director checks on Apply).
-  const hasPictures = !!h3?.references.some(r => r.kind === 'image' && r.path?.trim());
+  // A draft fits only the run it was written for: mode, duration, references and model. Not the canvas: H3 prompts carry no
+  // aspect ratio or resolution (the job sets them), so the writer never receives it and a canvas change keeps the draft.
+  const hasPictures = !!h3?.references.some(r => r.kind === 'image' && forgePicture(r));
   const labelledPictures = !!h3?.easy && h3.mode === 'REF2VA';
   const seeing = labelledPictures && hasPictures && see;
   const frames = !!h3 && ['I2VA', 'FL2VA', 'L2VA'].includes(h3.mode);
   const castKeys = frames
-    ? [...new Set(h3!.references.filter(r => r.kind === 'image' && r.path).flatMap(r => r.boxes?.length ? r.boxes.map(b => String(b.n)) : r.who?.map(String) ?? []))].sort((a, b) => Number(a) - Number(b))
+    ? [...new Set(h3!.references.filter(r => r.kind === 'image' && forgePicture(r)).flatMap(r => r.boxes?.length ? r.boxes.map(b => String(b.n)) : r.who?.map(String) ?? []))].sort((a, b) => Number(a) - Number(b))
     : h3?.easy ? [...new Set(h3.references.flatMap(r => [r.easy_role, r.picture_kinds?.[0]].some(kind => kind === 'pose' || kind === 'custom') ? [] : r.easy_role === 'place' || r.easy_role === 'style' ? [r.easy_role] : (r.boxes?.length?r.boxes.map(b=>String(b.n)):r.picture_kinds?.includes('character')&&r.who?.length?r.who.map(String):labelCharacters(r.easy_role))))].sort((a, b) => (Number(a) || 99) - (Number(b) || 99)) : [];
   // Pose cards use the input path as identity; only the wire key follows picture order.
   const pictures = h3?.references.filter(r => r.kind === 'image') ?? [];
-  if (h3?.easy && !frames) castKeys.push(...pictures.filter(r => r.easy_role === 'pose' && r.path).map(r => `pose:${r.path}`));
-  const wireKey = (key: string) => key.startsWith('pose:') ? `pose@${pictures.findIndex(r => `pose:${r.path}` === key) + 1}` : key;
+  if (h3?.easy && !frames) castKeys.push(...pictures.filter(r => r.easy_role === 'pose' && forgePicture(r)).map(r => `pose:${forgePicture(r)}`));
+  const wireKey = (key: string) => key.startsWith('pose:') ? `pose@${pictures.findIndex(r => `pose:${forgePicture(r)}` === key) + 1}` : key;
   const [cards, setCards] = useState<Record<string, string>>({});
   const [reading, setReading] = useState('');
   const readRequest = useRef<object | null>(null);
@@ -147,7 +148,7 @@ export function ForgeButton({ endpoint, root, dialect, value, image, onApply, on
     return () => { readRequest.current = null; };
   }, [readFit]);
   const cast = Object.fromEntries(castKeys.flatMap(k => cards[k]?.trim() ? [[wireKey(k), cards[k].trim().slice(0, 600)]] : []));
-  const fit = h3 ? JSON.stringify([endpoint, root, h3, forge.model, seeing, cast]) : '';
+  const fit = h3 ? JSON.stringify([endpoint, root, { ...h3, canvas: undefined }, forge.model, seeing, cast]) : '';
   const [drafts, setDrafts] = useState<{ text: string; fit: string }[]>([]);
   const [draftFit, setDraftFit] = useState('');
   const [expanded, setOpen] = useState(false);
@@ -190,7 +191,7 @@ export function ForgeButton({ endpoint, root, dialect, value, image, onApply, on
       if (h3) {
         current.id = crypto.randomUUID();
         const count = typeof shots === 'number' ? shots : 0;
-        const out = await forgeH3(endpoint, root!, { model: forge.model, mode: h3.mode, brief, duration: h3.duration, shots, shot_briefs: Array.from({ length: count }, (_, i) => shotBriefs[i] ?? ''), detail, creativity: forge.list?.creativity[creativity - 1] ?? '', references: h3.references, easy: h3.easy, see_pictures: seeing, ...(Object.keys(cast).length ? { cast } : {}), output_canvas: h3.canvas, request_id: current.id, ...(h3.continuity ? { continuity: h3.continuity } : {}) });
+        const out = await forgeH3(endpoint, root!, { model: forge.model, mode: h3.mode, brief, duration: h3.duration, shots, shot_briefs: Array.from({ length: count }, (_, i) => shotBriefs[i] ?? ''), detail, creativity: forge.list?.creativity[creativity - 1] ?? '', references: h3.references, easy: h3.easy, see_pictures: seeing, ...(Object.keys(cast).length ? { cast } : {}), request_id: current.id, ...(h3.continuity ? { continuity: h3.continuity } : {}) });
         if (request.current !== current || current.cancelled) return;
         setWarnings(Array.isArray(out.warnings) ? out.warnings.filter((w): w is string => typeof w === 'string').slice(0, 8).map(w => w.slice(0, 2048)) : []);
         setResult(out.simple_prompt); setDraftFit(fit); setDrafts(d => [{ text: out.simple_prompt, fit }, ...d].slice(0, 3));

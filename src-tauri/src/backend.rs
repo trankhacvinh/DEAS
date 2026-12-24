@@ -355,8 +355,7 @@ impl Approved {
         Ok(approved)
     }
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if !self.plan.can_execute
-            || !matches!(self.plan.request.backend, Backend::Cpu | Backend::Nvidia)
+        if !self.plan.can_execute || !crate::install::executable_backend(&self.plan.request.backend)
         {
             return Err("Approved backend is not executable".into());
         }
@@ -411,25 +410,50 @@ fn locked_by(text: &str, def: &str, lock: &str) -> bool {
 fn interrupt_protocol(name: &str, text: &str) -> bool {
     match name {
         // get/task_done/get_current_queue share one RLock (the Condition wraps it); every prompt resets the flag first.
+        // `def` headers match by prefix only: the safety property is the first `with` lock of the
+        // body, so an upstream signature restyle (type annotations, a changed default) must not
+        // silently disable Stop (issue #98). The lock-identity statements stay exact.
         "execution.py" => {
             let Some(queue) = text.find("class PromptQueue:").map(|i| &text[i..]) else {
                 return false;
             };
-            queue.contains("self.mutex = threading.RLock()")
+            if !(queue.contains("self.mutex = threading.RLock()")
                 && queue.contains("self.not_empty = threading.Condition(self.mutex)")
-                && locked_by(
-                    queue,
-                    "def get(self, timeout=None):",
-                    "with self.not_empty:",
-                )
+                && locked_by(queue, "def get(self,", "with self.not_empty:")
                 && locked_by(queue, "def task_done(", "with self.mutex:")
-                && locked_by(queue, "def get_current_queue(", "with self.mutex:")
-                && def_body(text, "async def execute_async(")
-                    .is_some_and(|b| b.contains("nodes.interrupt_processing(False)"))
+                && locked_by(queue, "def get_current_queue(", "with self.mutex:"))
+            {
+                return false;
+            }
+            // Two known queue-to-flag protocols. Shape A (core up to 0.47): the executor
+            // resets the global flag at the start of every execution. Shape B (core 0.48+,
+            // issue #98): per-run interrupt state — the queue exposes an `interrupt_prompt`
+            // hook and the executor re-sets the flag from the run's OWN state at turn
+            // acquisition, so a foreign successor can never inherit a signalled flag.
+            if def_body(text, "async def execute_async(")
+                .is_some_and(|b| b.contains("nodes.interrupt_processing(False)"))
+            {
+                return true;
+            }
+            queue.contains("self.interrupt_prompt = lambda prompt_id: nodes.interrupt_processing()")
+                && def_body(text, "async def acquire_turn(self,")
+                    .is_some_and(|b| b.contains("nodes.interrupt_processing(run.interrupted)"))
+                && def_body(text, "def interrupt(self,")
+                    .is_some_and(|b| b.contains("run.interrupted = True"))
         }
-        "main.py" => def_body(text, "def prompt_worker(")
-            .is_some_and(|b| b.contains("q.get(") && b.contains("q.task_done(")),
-        "nodes.py" => def_body(text, "def interrupt_processing(value=True):").is_some_and(|b| {
+        "main.py" => {
+            // Shape A: the worker consumes and returns the queue itself.
+            if def_body(text, "def prompt_worker(")
+                .is_some_and(|b| b.contains("q.get(") && b.contains("q.task_done("))
+            {
+                return true;
+            }
+            // Shape B (0.48+): the worker loop is async and nested, so the safety statement
+            // is the hook wiring — the queue's interrupt hook must route to the executor's
+            // prompt-scoped interrupt before the loop runs.
+            text.contains("q.interrupt_prompt = e.interrupt")
+        }
+        "nodes.py" => def_body(text, "def interrupt_processing(").is_some_and(|b| {
             b.contains("comfy.model_management.interrupt_current_processing(value)")
         }),
         "server.py" => text.contains("self.prompt_queue = execution.PromptQueue(self)"),
@@ -743,6 +767,7 @@ fn terminate(inner: &mut Inner, grace: Duration) {
     inner.interrupt_source = None;
     inner.environment_lock = None;
     inner.status.endpoint = None;
+    crate::monitoring::set_backend_endpoint(None);
     inner.status.output_root = None;
     inner.status.temp_root = None;
     inner.status.input_root = None;
@@ -825,6 +850,53 @@ fn port_has_listener(port: u16) -> bool {
         })
     })
 }
+/// Start-time check that the planned GPU is still the one present. NVIDIA reads nvidia-smi and keeps
+/// its driver/CUDA gate; AMD reads the same detection the installer used (DXGI/lspci) and requires
+/// the same PCI identity and gfx target, so a swapped card never runs the old ROCm wheels. A driver
+/// update alone only returns a notice. CPU plans record no hardware and pass.
+pub(crate) fn start_gpu_gate(
+    plan: &Plan,
+    probe_nvidia: impl FnOnce() -> Result<Vec<crate::install::torch_profile::Gpu>, String>,
+    probe_amd: impl FnOnce() -> Result<crate::install::torch_profile::Gpu, String>,
+) -> Result<Option<String>, String> {
+    let Some(expected) = &plan.hardware else {
+        return Ok(None);
+    };
+    match plan.request.backend {
+        Backend::Amd => {
+            let actual = probe_amd()?;
+            if actual.uuid != expected.uuid
+                || actual.compute_capability != expected.compute_capability
+            {
+                return Err(format!(
+                    "AMD_GPU: planned GPU {} ({}, {}) is no longer the visible Radeon; re-plan the backend",
+                    expected.name, expected.uuid, expected.compute_capability
+                ));
+            }
+            Ok((actual.driver_version != expected.driver_version).then(|| {
+                format!(
+                    "AMD driver changed from {} to {}; the installed ROCm environment is kept",
+                    expected.driver_version, actual.driver_version
+                )
+            }))
+        }
+        Backend::Nvidia => {
+            // Multi-GPU hosts: find the planned card by UUID among all visible GPUs. A start never
+            // substitutes another card; the error names the in-app recovery (Backend -> GPU).
+            let visible = probe_nvidia()?;
+            let actual = visible
+                .iter()
+                .find(|gpu| gpu.uuid == expected.uuid)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::install::torch_profile::missing_planned_gpu(expected, &visible)
+                })?;
+            let cuda = plan.torch.as_ref().and_then(|torch| torch.cuda.as_deref());
+            crate::install::torch_profile::start_hardware_gate(expected, cuda, &actual)
+        }
+        _ => Err("Unsupported backend".into()),
+    }
+}
 impl Lifecycle {
     pub(crate) fn active(&self) -> bool {
         locked(&self.inner).child.is_some()
@@ -834,31 +906,16 @@ impl Lifecycle {
         // the previous one's.
         crate::forget_object_info(None);
         approved.validate()?;
-        if let Some(expected) = &approved.plan.hardware {
-            // Multi-GPU hosts: find the planned card by UUID among all visible GPUs.
-            let actual = crate::install::torch_profile::probe_all()?
-                .into_iter()
-                .find(|gpu| gpu.uuid == expected.uuid)
-                .ok_or_else(|| {
-                    format!(
-                        "NVIDIA_GPU: planned GPU {} ({}) is no longer visible; re-plan the backend",
-                        expected.name, expected.uuid
-                    )
-                })?;
-            let cuda = approved
-                .plan
-                .torch
-                .as_ref()
-                .and_then(|torch| torch.cuda.as_deref());
-            if let Some(notice) =
-                crate::install::torch_profile::start_hardware_gate(expected, cuda, &actual)?
-            {
-                // A driver update is worth a log line, not a rebuilt environment.
-                crate::logs::push(
-                    crate::logs::Source::Deas,
-                    &format!("WARN backend.gpu: {notice}"),
-                );
-            }
+        if let Some(notice) = start_gpu_gate(
+            &approved.plan,
+            crate::install::torch_profile::probe_all,
+            crate::amd::probe_amd,
+        )? {
+            // A driver update is worth a log line, not a rebuilt environment.
+            crate::logs::push(
+                crate::logs::Source::Deas,
+                &format!("WARN backend.gpu: {notice}"),
+            );
         }
         self.launch(approved, Duration::from_secs(120))
     }
@@ -901,6 +958,15 @@ impl Lifecycle {
             "deas_image_postprocess.py",
             include_bytes!("image_postprocess.py"),
         )?;
+        // Optional: the pre-stage RAM reserve node and the pressure-watchdog route. A failed install
+        // only drops the node from object_info, and prepare then leaves graphs unchanged.
+        if let Err(error) = install_adapter(
+            root,
+            "deas_ram_reserve.py",
+            include_bytes!("ram_reserve.py"),
+        ) {
+            log(&format!("WARN backend.ram-reserve install: {error}"));
+        }
         install_lying_sigma(root);
         if let Err(error) =
             install_adapter(root, "deas_anima_lora.py", include_bytes!("anima_lora.py"))
@@ -926,21 +992,40 @@ impl Lifecycle {
             "deas_gguf_core_compat.py",
             include_bytes!("gguf_core_compat.py"),
         )?;
-        // Optional capability: unsupported sources must not prevent normal backend startup.
-        let mut interrupt_source = InterruptSource::capture(root).ok().and_then(|mut proof| {
-            install_adapter(
-                root,
-                "deas_running_interrupt.py",
-                include_bytes!("running_interrupt.py"),
-            )
-            .ok()?;
-            proof.files.push((
-                root.join("ComfyUI/custom_nodes/deas_running_interrupt.py"),
-                Sha256::digest(include_bytes!("running_interrupt.py")).into(),
-            ));
-            proof.validate().ok()?;
-            Some(proof)
-        });
+        // Optional capability: unsupported sources must not prevent normal backend startup, but
+        // the refusal is logged once at start (issue #98): a silent `None` left users with only
+        // the opaque Stop error and no way to learn why scoped interruption was off.
+        let mut interrupt_source = match InterruptSource::capture(root) {
+            Ok(mut proof) => {
+                let installed = install_adapter(
+                    root,
+                    "deas_running_interrupt.py",
+                    include_bytes!("running_interrupt.py"),
+                )
+                .and_then(|()| {
+                    proof.files.push((
+                        root.join("ComfyUI/custom_nodes/deas_running_interrupt.py"),
+                        Sha256::digest(include_bytes!("running_interrupt.py")).into(),
+                    ));
+                    proof.validate()
+                });
+                match installed {
+                    Ok(()) => Some(proof),
+                    Err(error) => {
+                        log(&format!(
+                            "WARN backend.scoped-interrupt: adapter install or revalidation failed: {error}; Stop cannot interrupt a running job on this backend source"
+                        ));
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                log(&format!(
+                    "WARN backend.scoped-interrupt: source check failed: {error}; Stop cannot interrupt a running job on this backend source"
+                ));
+                None
+            }
+        };
         let mut command = Command::new(root.join(VENV_PYTHON));
         command.arg("-u");
         #[cfg(windows)]
@@ -972,7 +1057,10 @@ impl Lifecycle {
                 // the planned card is visible, as device 0.
                 command.args(["--cuda-device", "all"]);
             }
-            _ => return Err("Unsupported backend".into()),
+            // ROCm Torch is detected by ComfyUI itself; the device pin is HIP_VISIBLE_DEVICES=0
+            // below (a numeric --cuda-device would rewrite it). No extra argument.
+            Backend::Amd => {}
+            Backend::Intel => return Err("Unsupported backend".into()),
         }
         let (folder_args, model_roots) = crate::settings::backend_configuration(root)?;
         // Snapshot the exact argv, not settings that can change while this child runs.
@@ -1051,6 +1139,17 @@ impl Lifecycle {
                 // correct on the single-GPU hosts DEAS admits (multi-GPU is a PLAN.md item).
                 crate::install::Backend::Amd => {
                     command.env("HIP_VISIBLE_DEVICES", "0");
+                    if cfg!(windows) {
+                        if let Err(error) =
+                            std::fs::create_dir_all(root.join("cache").join("tunableop"))
+                        {
+                            log(&format!("Cannot create cache/tunableop: {error}"));
+                        }
+                        command.envs(crate::amd::windows_launch_env(
+                            root,
+                            &hardware.compute_capability,
+                        ));
+                    }
                 }
                 _ => {
                     command.env("CUDA_VISIBLE_DEVICES", &hardware.uuid);
@@ -1091,6 +1190,9 @@ impl Lifecycle {
             };
             inner.status.error.clone().unwrap()
         })?;
+        // Own memory-limited cgroup before Python imports ComfyUI's memory module (which reads it).
+        #[cfg(target_os = "linux")]
+        log(&crate::backend_scope::isolate(child.id(), port));
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -1135,6 +1237,11 @@ impl Lifecycle {
         capture(stderr, self.inner.clone(), serial);
         let state = self.inner.clone();
         std::thread::spawn(move || supervise(state, serial, port, timeout));
+        #[cfg(target_os = "linux")]
+        {
+            let state = self.inner.clone();
+            std::thread::spawn(move || pressure_watchdog(state, serial, port));
+        }
         Ok(initial)
     }
     pub fn status(&self) -> Status {
@@ -1206,7 +1313,7 @@ impl Lifecycle {
             let proof = inner
                 .interrupt_source
                 .as_ref()
-                .ok_or("Scoped interruption is unsupported by this launched backend source")?;
+                .ok_or("Scoped interruption is unsupported by this launched backend source; see the backend.scoped-interrupt entry in the start Logs")?;
             proof
                 .validate()
                 .map_err(|_| "Scoped interruption source changed or unavailable")?;
@@ -1319,6 +1426,102 @@ fn capture<R: std::io::Read + Send + 'static>(reader: R, inner: Arc<Mutex<Inner>
             crate::logs::push(crate::logs::Source::Comfyui, &text);
         }
     });
+}
+/// The runtime word of the guard file's `ramWatchdog` (Backend → Memory). `true` is the shipped
+/// posture (the watchdog below runs on its own); the settings bridge mirrors every landed guard
+/// write into it and `agent_api::init_free_on_render` seeds it at boot, so a switch takes effect
+/// on the next 2 s tick without restarting the backend.
+pub(crate) static RAM_WATCHDOG: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+/// Memory-pressure watchdog (owner decision 2026-12-16): while this backend runs, sample PSI and
+/// available RAM every 2 s; under pressure ask the backend's DEAS route to release the RAM copies of
+/// models the running prompt does not use (`ram_reserve.py`, never the running models). At most one
+/// request per 15 s; an absent route (older adapter) answers 404 and is logged once.
+#[cfg(target_os = "linux")]
+fn pressure_watchdog(inner: Arc<Mutex<Inner>>, serial: u64, port: u16) {
+    use crate::backend_scope::{mem_available, mem_total, psi_some_avg10, watchdog_target};
+    let Some(total) = fs::read_to_string("/proc/meminfo")
+        .ok()
+        .as_deref()
+        .and_then(mem_total)
+    else {
+        return;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+    else {
+        return;
+    };
+    let url = format!("http://127.0.0.1:{port}/deas/ram/release");
+    let mut last: Option<Instant> = None;
+    let mut route_missing = false;
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        {
+            let g = locked(&inner);
+            if g.serial != serial || g.child.is_none() {
+                return;
+            }
+            if g.status.state != "running" {
+                continue;
+            }
+        }
+        if route_missing
+            || !RAM_WATCHDOG.load(std::sync::atomic::Ordering::Relaxed)
+            || last.is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+        {
+            continue;
+        }
+        let available = fs::read_to_string("/proc/meminfo")
+            .ok()
+            .as_deref()
+            .and_then(mem_available);
+        let psi = fs::read_to_string("/proc/pressure/memory")
+            .ok()
+            .as_deref()
+            .and_then(psi_some_avg10)
+            .unwrap_or(0.0);
+        let Some(target) = available.and_then(|a| watchdog_target(total, a, psi)) else {
+            continue;
+        };
+        last = Some(Instant::now());
+        let response = runtime.block_on(async {
+            let r = client
+                .post(&url)
+                .json(&serde_json::json!({ "target_available": target }))
+                .send()
+                .await?;
+            let status = r.status();
+            let body: serde_json::Value = r.json().await.unwrap_or_default();
+            Ok::<_, reqwest::Error>((status, body))
+        });
+        match response {
+            Ok((status, _)) if status == reqwest::StatusCode::NOT_FOUND => {
+                route_missing = true;
+                log("INFO: backend operation=ram-watchdog outcome=unsupported (restart the backend once to install the DEAS RAM adapter)");
+            }
+            Ok((status, body)) => {
+                log(&format!(
+                    "WARN: backend operation=ram-watchdog trigger psi_some_avg10={psi:.1} available_mib={} status={status} freed_mib={} available_after_mib={}",
+                    available.unwrap_or(0) >> 20,
+                    body["freed"].as_u64().unwrap_or(0) >> 20,
+                    body["available"].as_u64().unwrap_or(0) >> 20
+                ));
+            }
+            Err(error) => log(&format!(
+                "WARN: backend operation=ram-watchdog outcome=request-failed: {error}"
+            )),
+        }
+    }
 }
 fn supervise(inner: Arc<Mutex<Inner>>, serial: u64, port: u16, timeout: Duration) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -1439,6 +1642,7 @@ fn supervise(inner: Arc<Mutex<Inner>>, serial: u64, port: u16, timeout: Duration
         {
             guard.status.state = "running".into();
             guard.status.endpoint = Some(base.to_string());
+            crate::monitoring::set_backend_endpoint(Some(base.to_string()));
             log(&format!(
                 "INFO: backend operation=readiness port={port} elapsed_ms={} attempts={attempts}: Owned ComfyUI API responded; generation/model readiness remains unverified",
                 started.elapsed().as_millis()
@@ -1546,6 +1750,50 @@ pub fn native_backend_test(
     engine: tauri::State<'_, crate::install::Engine>,
 ) -> Vec<DependencyCheck> {
     engine.backend_test()
+}
+/// Quick Settings / Backend → Memory "Free RAM/VRAM now": ComfyUI's own "Unload Models" + "Free
+/// model and node cache" in one call — `POST /free {"unload_models": true, "free_memory": true}` to
+/// the running owned backend (the same wire as free-after-render). ComfyUI acknowledges at once and
+/// frees when its queue is idle, so a render in flight finishes first. Refused while an agent-API
+/// cycle owns the card (its own end legs free it) and when no backend is running.
+#[tauri::command]
+pub async fn native_free_memory(
+    engine: tauri::State<'_, crate::install::Engine>,
+) -> Result<(), String> {
+    if let Some(refusal) = crate::resources::fence_wait("Free RAM/VRAM") {
+        crate::logs::push(
+            crate::logs::Source::Deas,
+            &format!("INFO: free-memory refused: {refusal}"),
+        );
+        return Err(refusal);
+    }
+    let status = engine.backend.status();
+    let endpoint = match (status.state.as_str(), status.endpoint) {
+        ("running", Some(endpoint)) => endpoint,
+        (state, _) => {
+            return Err(format!(
+                "No backend is running (state '{state}'); start it first."
+            ))
+        }
+    };
+    let base = reqwest::Url::parse(&endpoint)
+        .map_err(|_| format!("backend endpoint '{endpoint}' is not a URL"))?;
+    match crate::jobs::free_render_backend(base).await {
+        Ok(()) => {
+            crate::logs::push(
+                crate::logs::Source::Deas,
+                "INFO: free-memory: models unloaded and caches freed on request (ComfyUI /free; a running render finishes first)",
+            );
+            Ok(())
+        }
+        Err(problem) => {
+            crate::logs::push(
+                crate::logs::Source::Deas,
+                &format!("WARN: free-memory failed: {problem}"),
+            );
+            Err(problem)
+        }
+    }
 }
 #[tauri::command]
 pub fn native_backend_stop(engine: tauri::State<'_, crate::install::Engine>) -> Status {
