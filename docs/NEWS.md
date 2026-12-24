@@ -1,6 +1,178 @@
 # News
 
-## 0.4.1 BETA (unreleased)
+## 0.4.30
+
+- **Fixes the empty window of 0.4.29.** The 0.4.29 files for Linux and Windows opened without any interface. If you have 0.4.29, download 0.4.30 by hand once: the updater inside DEAS cannot open there. Settings, projects and media are untouched.
+- **Fixed:** a picture used as a reference in an image draft keeps working after you star, unstar or rename it.
+
+## 0.4.29
+
+- **Refine a saved H3 clip without generating it again.** Continuity's new *Refine a saved clip* runs only Hi-Res Regenerate or Latent upscale on a clip you already have, as often as you like; the saved draft never changes. Restart the backend once so DEAS can install its clip reader.
+- **LTX in Movie Maker.** A scene, or the whole movie, can use LTX 2 / 2.3 or 2.5: text, first and last frame, keyframe pictures and a source clip. MiniMax H3 is no longer required. Prompt Forge and the planner write for LTX too. New and not yet proven on a real GPU run, like the clip refinement above: please report what you see.
+- **Movie Maker shows what *Make the movie* will do** before it starts: every scene, the join, the music, with sizes and lengths, and where it would stop.
+- **TVE has a processing queue.** Plan trim, enhancement, joining and export per video and run it in one go; a trimmed video is enhanced only in its trim range. It replaces the separate Finish list.
+- **Less RAM for enhanced videos.** Stream now also covers model upscale and RelayVSR on H3, LTX and Wan generations.
+- **Library → Media:** switch on *Scrub video tiles* to skim a video by hovering, see audio waveforms, correct prompt, model or seed in the index, and find where a frame or grid picture came from.
+- **Export without metadata is thorough.** Attached files and cover pictures no longer carry a prompt along, and MKV files with attachments can be exported.
+- **Fixed:** a single Movie Maker scene no longer runs on your own Continuity or Storyboard plan; Chat, Prompt Forge and Describe work with xAI Grok again; Anima prompts no longer contain section labels.
+- **Also new:** ACE Music V1 Flash in Downloads, *Update documentation* in the installer, *Record release* after a TVE export.
+
+## 0.4.28
+
+- **Native LTX 2.5 models load again.** Selecting a native LTX 2.5 checkpoint no longer fails with `MODEL_FAMILY_MISMATCH`; the file is now accepted under the `ltx-2` intent it runs as.
+
+## 0.4.27
+
+- **The video frame counter keeps up.** In the Linux video player the frame number now advances with the clock instead of freezing on Frame 1, and plain previews no longer offer a frame-send row (frame extraction lives in the Analysis frame picker).
+
+## 0.4.26
+
+- **LTX 2.5 dev checkpoints start with dev settings.** A `*-dev-*` file now starts at 15 steps / CFG 3.0 instead of the distilled 8 steps / CFG 1; `*-distilled-*` files keep the distilled settings.
+
+## 0.4.25
+
+- **LTX streaming saves survive decode.** Streamed LTX video saves no longer die at decode with a shape/dtype error; the decoded chunks are cast to float32 before the sink, as in the stock path.
+
+## 0.4.24
+
+- **Environments from before the KJNodes pin refresh open again.** Choosing an existing environment installed with the previous KJNodes revision no longer dead-ends with "Unsupported immutable ComfyUI-KJNodes revision"; it now offers the Update environment repair, which fetches the current pin and keeps models, inputs and outputs.
+
+## 0.4.23
+
+- **H3 prompts leave the format to the job.** Prompt Forge, the hammer and Movie Maker no longer pass the aspect ratio and resolution to the H3 writer, so prompts stop repeating `16:9` and the like; the canvas still comes from Studio's settings.
+
+## 0.4.22 (untagged; shipped in 0.4.23)
+
+- **Chat's H3 guide matches the node pack's Prompt Forge** (no content policy), and the node pack's public history no longer contains MiniMax's licensed guide text.
+
+## 0.4.21 (untagged; shipped in 0.4.23)
+
+- **H3 prompting stays licence-free end to end.** Chat's H3 guide now matches what Prompt Forge actually writes, and the DaSiWa node pack's H3 Prompt Forge (0.5.87, via Backend → Upgrade) no longer carries MiniMax's licensed guide text. **One motion** clips now also work in Movie Maker and are remembered in saved reference drafts.
+
+## 0.4.20
+
+- **Upstream pins refreshed and the H3 guide made licence-proof.** KJNodes and ComfyUI-Dials move to their December heads (reviewed diffs, same node signatures) and PromptForge data is re-exported from 17 Dec 2026. Chat's MiniMax H3 guide no longer ships MiniMax's official documents: a DEAS-authored generic guide covers the structure without a licence, and a user-supplied `h3-guide.md` restores the full official guide.
+
+## 0.4.18
+
+- **Added: keep track of what you posted.** Record where a file was posted (Civitai, link, date) in Library → Media, filter by *Posted* / *Not posted*, and see ✓ badges on posted tiles. Exports from TVE Finish and Movie Maker remember the clips they were made from.
+
+## 0.4.17
+
+- **Added: copy a generation's prompt, negative prompt or parameters.** Studio's Metadata dock, Library → Media details and Review Info gain a copy row: **Copy prompt**, **Copy negative prompt** and **Copy parameters** — the A1111 text Civitai parses, rebuilt from the readable settings when a file stored none. Library → Media also sorts by **Top rated** in the desktop app.
+
+## 0.4.16
+
+- **Added: frame stepping reaches Windows and Studio's input preview.** Studio's video references step on Windows/WebView2 too, and the adopted input video in Studio's preview plays through the stepping player.
+
+## 0.4.15
+
+- **Added: take any frame of a finished video into your next run.** Step to it in Studio's preview and pick **Use frame N:** → first frame, last frame, reference or input; the Slider compare steps original and processed video together.
+
+## 0.4.14
+
+- **Added: frame-exact trims in TVE Finish and frame step everywhere you review.** Step through a clip in Finish and press **Start here** / **End here** to cut on exactly that frame; Review, the full-window viewer and Studio references step frame by frame too, and Review can **Play through** to the next file when a video ends.
+
+## 0.4.13
+
+- **Added: step videos frame by frame.** The player in Library → Media and Movie Maker has one-frame back/forward buttons and a frame counter; **,** / **.** or **Shift+←** / **Shift+→** do the same.
+
+## 0.4.12
+
+- **Added: Free RAM/VRAM now, and a Backend → Memory pane.** One click frees the card like ComfyUI's **Unload Models** + **Free model and node cache** (Quick Settings and the new Memory pane); the pane keeps the standing choices — free VRAM after each render, free at queue end, and the idle-model-RAM watchdog. People are labelled **Subject 1**, **Subject 2** … — the word the video model itself uses.
+
+## 0.4.11
+
+- **Added: Library → Media is now a real media manager (PLAN L-06 M5–M7).** Rate (1–5 stars), tag and note every file in an indexed, searchable library that is backed up and restorable; review pictures and videos full-window with keep/rate/star/trash keys and undo; blur thumbnails for privacy; and a **Finish** section in Studio → TVE trims, joins, watermarks and exports clips without generation metadata — lossless stream-copy joins when nothing needs re-encoding.
+
+- **Changed: Delete moves media to the system trash.** Deleted pictures and videos go to the OS trash and come back from **Recently deleted**; permanent deletion stays a separate, always-confirmed choice.
+
+- **Added: the Agent API grew inpainting, a mask buffer, regional prompting and two painters (PR #111).** Agents can buffer ten mask slots per lane, paint masks and colours server-side, give up to eight regional prompts per picture row (stock or per-family invoke arms), and list the dial shelf (`GET /v1/dials`). Studio controls for these doors stay open (PLAN I-05).
+
+- **Changed: "Use these settings" restores only what must change.** Restoring a job's settings keeps Auto picks, file filters and resolution modes that already fit, and switches unused features off without resetting their values.
+
+- **Fixed: the H3 Face Refiner redrew large faces and ignored hard cuts.** Face passes now cut on shot changes, scale strength by face size, condition on the generation's reference pictures where the mode allows, and stitch with an averaged paste mask and colour match.
+
+- **Fixed: a damaged model file is named for what it is.** The model check tells truncated, trailing-data and malformed files apart instead of calling everything "incomplete".
+
+- **Fixed: Prompt Forge reads pictures from anywhere.** Reference pictures picked outside the backend's input/output folders are uploaded for the read instead of being silently skipped.
+
+- **Changed: TVE's tab got honest diagnostics and a tidy layout.** The TVE tab keeps its own bounded viewport with Finish visible without a whole-tab scroll, its settings fit without an inner scrollbar, and an unreported video field order or non-BT.709 tagging reads as an informational note instead of a blocker.
+
+- **Fixed: small Library and label polish.** The paired "Original" label is neutral for videos in Japanese and Chinese, tile drag no longer paints the opaque snapshot, dialogs share the button skin, and music previews play as a player with a filling waveform.
+
+## 0.4.9
+
+- **Changed: MOSS-Image can now Refine and Upscale like every other image model.** The post-processing pass — optional upscale model, factor resize and a light second sampling pass — is available for MOSS rows in Studio and through the Agent API; the refine target stays on the model's 16-pixel grid. Layers, custom sigma schedules and padding remain unavailable for MOSS.
+
+- **Fixed: MOSS Skip Layer Guidance no longer fights the resize step.** A MOSS image run with Skip layers active and any resize (the per-image Post-process/Upscale buttons, Fit/Crop/Target scaling) could fail at the backend with a model-type mismatch: the SLG node and the resize node shared one graph slot, so the sampler's model input could end up on an image node. The two now keep separate slots; refine runs through the same SLG model.
+
+## 0.4.8
+
+- **Changed: the streaming decode/export switch is now its own Post-Processing card, and Wan video gets it too.** The switch moved out of the Latent group into a dedicated "Stream decode/export" card shown for H3, LTX and Wan rows — a Wan run can now request the bounded decode in Studio, not just automatically or through the Agent API.
+
+- **Changed: the Studio streaming switch now works for LTX video too.** The bounded decode/export switch appears for LTX rows, with a reason that names the right stream node for your family. H3 keeps its behavior; Wan rows protect themselves automatically and through the Agent API.
+
+- **Changed: long Wan video runs protect themselves the way H3 and LTX runs already do.** When a run's memory estimate exceeds the RAM the system reports as available, Wan jobs switch automatically to the bounded streaming decode/export — the same products, the pixel buffers stay out of RAM — and say so in Logs. Wan rows are video-only, so there is no audio lane to bound; the Agent API can also request the path explicitly (`streamDecode`); Studio's dock switch was H3-only at this slice.
+
+- **Changed: long LTX video runs protect themselves the way H3 runs already do.** When a run's memory estimate exceeds the RAM the system reports as available, LTX jobs switch automatically to the bounded streaming decode/export — the same paired products, the pixel buffers stay out of RAM — and say so in Logs. The Agent API can also request it explicitly (`streamDecode`); Studio's dock switch stays H3-only for now.
+
+- **Changed: Qwen-Image-2.1 reference rows admit a resolution knob.** Agent API rows may pass `resolution` (0..4096) inside `nativeImageReference` on Qwen-Image-2.1 families: the references are then resized to about that area, preserving their aspect, and the model's own size law owns the output. Studio rows keep their previous behaviour (references at their own size, the first picture pinned to the canvas); a Studio control is not part of this change.
+
+- **Added: MiniMax H3 Image rows can carry reference pictures.** Drop pictures onto the prompt: the first becomes the picture to edit (`<Picture 1>`), the rest ride after it as `<Picture n>` references — the labelling the model's own conditioning node defines — and the Run Plan shows the order before you run. The video H3 family's edit rows keep their existing behaviour.
+
+- **Changed: big H3 video runs protect themselves.** When a run's estimated memory (resolved model files plus the full-frame decode buffers) exceeds the RAM the system reports as available, DEAS now switches that job automatically to the bounded streaming decoder/saver — the same paired Original/Processed products, measured ~43.6 GiB of growth instead of ~56 GiB of demand on the reported 362-frame 2K case — and says so in Logs. The explicit **Stream H3 decode/export** switch still works as before (default OFF), and the `DEAS_HOST_MEMORY_ADMISSION` diagnostics are unchanged.
+- **Fixed: Linux startup protects the desktop when VRAM is already exhausted.** If a live engine leaves the GPU nearly full at launch — the 2026-12-13 case froze the whole window — DEAS now detects the low free VRAM with one quick probe at startup and renders the UI on the CPU instead of the GPU's DMA-BUF path, so the window stays responsive; Logs says why. Set `WEBKIT_DISABLE_DMABUF_RENDERER=0` to force GPU rendering back; an unreadable probe never changes anything.
+
+- **Added: Agent API music rows can ride LoRAs on ACE-Step families.** `loras`/`--lora` now works on ACE-Step music rows under the same shape law as video rows — full index name, library handle or sha256, plus a required strength — while YuE2 music rows stay LoRA-free (their stock intent counts no field for it). The Agent API plane is opt-in; Studio could already ride music LoRAs.
+
+- **Changed: the Agent API panel opens without an installed environment.** Its settings (port, API key, VRAM guard, defaults) live in the app's data folder, so the Backend view's Agent API tab now opens its own panel even before an environment is installed — and Ctrl+K hits for those controls lead to the right place. The plane itself still ships OFF until you enable it.
+
+- **Added: MiniMax H3 Image companion downloads.** When the family misses its VAE or text encoder, the Library now recommends the Comfy-Org `MiniMax-H3-Image` repository files — the image VAE and the template's Qwen3-VL encoder — with the repository's own license named. The PE-enhancer file stays out of the recommendations; the full repository remains browsable.
+
+- **Added: Prompt Forge writes for MiniMax H3 Image.** The family has its own dialect now: Prompt Forge (and Chat) expand your idea into the detailed whole-image description the model expects — in the observer voice it was trained on — without needing the official prompt-enhancer model. The writer keeps your direction, names every element you gave it, and explains what it changed.
+
+- **Added: MiniMax H3 Image can now edit from reference pictures — first half.** Rows carrying reference pictures reach the graph: the first picture is the one to edit, the rest are `<Picture n>` references the prompt can name. The Studio's reference controls for this family land in the next slice; the Agent API plane can use the references today.
+
+## 0.4.7 BETA
+
+- **New: native Windows 11 ARM64 support.** DEAS now installs and runs natively on Windows-on-ARM (Snapdragon) PCs — backend provisioning, self-update and an ARM64 build. NVIDIA is the only ARM64 GPU path (torch `2.15.0` / torchvision `0.29.2` / torchaudio `2.11.1` `+cu135` from NVIDIA's out-of-tree index, compute capability 7.5–12.x, driver ≥ 580); the CPU and AMD backends are blocked with a named reason (no upstream Windows ARM64 wheels for them) and local GGUF Prompt Forge/Chat is unavailable there (sdist-only upstream) — everything else installs and runs. Developed and verified natively by @rainyhead0 on Windows 11 ARM64 with a Blackwell GPU (clean install → owned backend → SDXL generation). (#109)
+- **New: dials can be created from the studio.** The Dials rack row gains a fourth action beside *Open rack* / *Presets* / *Reload dial info* — a creation dialog carrying only what making a dial needs: the checkpoint to ride, the dial name, the prompt pairs (`A ||| B` per line, `#` comments) and the subject list, mirroring the RefMod-create submit-then-poll pattern. A bad save folder is refused at the door (checked against the node's own combo before the POST) instead of dying inside a cycle, and the job is one encoder pass reporting queue position plus terminal history. (#110, @gogood73)
+- **Changed: every CUDA 13.x GPU profile aligned on the latest working pair.** x86_64 NVIDIA moves to torch **2.15.0+cu134** (torchvision 0.29.2, torchaudio 2.11.1), the CPU baseline follows to 2.15.0/0.29.2/2.11.1+cpu, and triton-windows moves to **3.9.0.post30** — so **Triton 3.9 ↔ Torch 2.15** is now the officially guaranteed pairing on both GPU architectures (Windows ARM64 cu135 already rides torch 2.15). The driver floor and compute-capability gate are unchanged (CUDA 13.x → driver ≥ 580; Pascal stays on the frozen cu121 legacy profile).
+- **Changed: the vulkan llama-cpp-python wheel family moves to 0.3.38.** A clean, AVX-512-free build for the Windows AMD/Pascal and Linux AMD Vulkan paths. The CPU family stays on 0.3.36 — its 0.3.38 Windows wheel carries 8538 AVX-512 references, the illegal-instruction class this pin policy rejects — and cu121/cu130 are unchanged (no 0.3.38 wheels published upstream).
+- **Fixed: the audio runtime blocks Windows ARM64 with a named reason** instead of failing deep inside `uv` — the hash-locked audio requirements pin `win_amd64` Torch/torchaudio wheels a native ARM64 Python can never resolve. The x86_64/Linux install path is unchanged.
+- **Changed: the Linux `uv` bootstrap moves to 0.13.15;** the Windows line stays on its proven pins (x86_64 on 0.8.22, ARM64 on 0.13.8) after Windows-side verification found uv 0.13.x's minor-version-link junction refused in certain Windows environments (os error 448). All per-platform digests are verified against the live release assets.
+
+## 0.4.6
+
+- **New: ACE Music V1 Flash has its own Prompt Forge writer.** The Style and Lyrics hammers, the Forge tab's *Write for* target and Chat now write with a dedicated Flash writer — the caption carries style, instruments, mood, voice and tempo, and there is no metadata segment because the model plans duration, key, metre and language itself — replacing the borrowed ACE-Step 1.5 writer whose metadata rules contradict Flash.
+- **The Prompt Forge window no longer shows the model compatibility note under the picker** — it read as noise there; the hammer overlay already dropped it and Chat keeps it unchanged.
+- **AMD Radeon on Windows (test build).** Setup now finds an RDNA2–RDNA4 Radeon on Windows and installs ComfyUI with AMD's ROCm Torch, the same pins as on Linux. Local GGUF runs through Vulkan. Triton, RTX Video and the NVIDIA-only speed options stay off. It still needs its first full acceptance run on a real PC; details are in [Backend](BACKEND.md#amd-on-windows).
+- **AMD cards now show VRAM in the Monitoring tab** while ComfyUI is running (GPU load, temperature and power are not available yet).
+- **Movie Maker planning and Prompt Forge wait longer for a model server on your own PC** (5 minutes instead of 2), so big local models time out less often. Servers on other machines keep 120 s.
+- **A failed local GGUF model now leaves a reason in Logs** — one line naming the model file, the step, the worker error code and the Python error type (never the message, which can quote your prompt).
+- **Fixed: an LTX *Text projection* slot holding a plain text encoder no longer crashes at text encode.** The run is refused up front with *not an LTX text projection*, even with automatic component matching overridden.
+- **Fixed: LTX with 2 or 3 passes no longer fails with *Invalid ltx*.** The run now sends the spatial upscaler the picker shows instead of an empty value.
+- **New: assign a text encoder or VAE to one model from the Models page.** *Assign this file to …* stores it for that model only; *Use this model* loads it into the pickers, and a model without an assignment stays automatic.
+- **Fixed: the Models page no longer always said a model's text encoder or VAE was missing.** The companion check now reads the whole scanned library, so a split model such as Krea 2 clears once a matching encoder and VAE are installed.
+- **Fixed: wildcard variables work with simple names.** *Species - Kemonomimi* is now `$Species_Kemonomimi` (the old `$Species___Kemonomimi` still works), several variables in one prompt no longer trip *Unknown wildcard*, and Prompt Forge keeps them intact.
+- **Fixed: saving in the theme editor works again.** Saving failed every time with *Theme backups must be JSON files under backups/*. The editor also helps with lowercase names now: the Theme ID turns `My Theme` into `my-theme` as you type, and a copied folder like `new-theme - Copy` is shown with the name to rename it to instead of being hidden.
+- **Fixed: video models show their preview on the Models page** instead of a broken picture; the saved preview video plays when you point at the card.
+
+## 0.4.5
+- **New: ACE Music V1 Flash — whole-song text-to-music.** The new family runs the official ComfyUI core nodes (upstream merged native support the release evening): the Comfy-Org int8_convrot AIO checkpoint, a description plus optional lyrics (ABC score/plan), up to 600 s of 48 kHz stereo, 30 languages or instrumental. Duration is enforced natively on the 0.04 s frame grid (off-grid values rejected, never rounded) and the core's 4096-character prompt truncation is refused instead of applied. Eight locales, global search, Run Plan/metadata rows and a readable-not-restorable history guard ship with the slice. GPU acceptance: a real 30 s song on a throwaway 16 GB test PC backend — the prompt executed in 15.76 s and the output verified as 48 kHz stereo FLAC.
+- **Fixed: ACE Music Flash sends the ABC node's required `max_abc_tokens` widget.** The core's API validation requires every non-optional input even when it carries a default, so the compiled graph was rejected with `required_input_missing`; the compiler now emits the 8192 default explicitly, and an in-process node-schema gate validates both compiled variants against the owned core.
+- **Fixed: the run bar keeps one height while the backend is still unreachable.** WebKitGTK cached a wrong content-based base size for the bottom-pinned run bar, painting the Run button double-height until a later recalculation snapped it back; the bar now carries an explicit base, so its first layout pass is exact in every engine and every backend state.
+
+## 0.4.2
+- **Fixed: Update environment works when the ComfyUI folder is owned by another Windows account.** The isolated provisioning git now trusts exactly DEAS's own repositories instead of refusing with a raw `dubious ownership` error.
+- **Fixed: Stop interrupts again on ComfyUI 0.48+ (#98).** The 0.4.1 start check refused the core's rewritten interrupt protocol, leaving Stop disabled on the new backend; both the old and the new protocol are now understood, and the interruption routes through the core's own per-prompt mechanism — the same scoped, single-job Stop as before.
+- **MiniMax H3 Image runs text-to-image.** The new family detects the image H3 checkpoints (no audio stream), uses the shared H3 encoder and its own image VAE, and follows the official Comfy-Org templates: one conditioning node carries prompt, canvas and the image latent; 6 steps at CFG 1 (the shipped pruned checkpoint is a 6-step model). Image edit with reference pictures and the first GPU run stay open.
+- **Qwen Image 2.1 accepts up to 16 reference pictures** (was 4) — the core encoder already takes 16; the picker, validation and both compilers now match. MiniMax H3 keeps 8, the other native methods 4.
+- **Flux.3 picker knows the FLUX 3 Image Klein encoder files**, and the docs now carry BFL's per-variant values (distilled 16 no-CFG, Base 50/CFG 4) beside the template defaults.
+
+## 0.4.1 BETA
+- **Fixed: Stop can no longer be silently unavailable.** When the scoped-interruption source check failed at backend start, every Stop press only answered *Scoped interruption is unsupported by this launched backend source* with no explanation (#98). The reason is now logged at backend start (`backend.scoped-interrupt` in Logs), the check tolerates cosmetic ComfyUI signature restyles, and the Stop error points at the log entry.
 - **Dark Wizards: wildcard rules come back from a saved graph.** A wired wildcard-preset node's literal rules (style, seed, reroll, token budget, selection state, variable fields) are validated and restored when a workflow is reopened; anything ambiguous is reported as skipped instead of guessed.
 - **MOSS turbo variants are labelled and carry their defaults.** Filename-evidence variants `dmd-turbo` (8 steps, CFG 1) and `rapid` (4 steps, no negative prompt, no SLG) overlay their defaults when selected and are labelled next to the family name.
 - **Prompt Forge samples video frames as pictures.** Video tiles are selectable like pictures, and a frame-at-seconds control re-samples through the same FFmpeg path Media Analysis uses; the frame is copied into the input folder only on the explicit write.

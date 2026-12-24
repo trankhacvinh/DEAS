@@ -77,11 +77,7 @@ fn h3_stream_decode_refuses_unsupported_explicit_requests() {
             json!({"derope":{"preset":"balanced","inject":0.48}}),
             "full-IMAGE",
         ),
-        (
-            "videoPost",
-            json!({"upscaleModel":"2x.safetensors"}),
-            "full-IMAGE",
-        ),
+        ("videoPost", json!({"rtx":{"denoise":"High"}}), "full-IMAGE"),
         (
             "videoPost",
             json!({"loop":{"backend":"rtx","audio":"crossfade"}}),
@@ -102,10 +98,131 @@ fn h3_stream_decode_refuses_unsupported_explicit_requests() {
         json!({"session":"deas","sourceId":"","action":"","capture":true,"outputMode":"segment"});
     assert!(compile(&segment).unwrap_err().contains("full timeline"));
     base.as_object_mut().unwrap().remove("latentUpscale");
-    for mut i in [base, ltx(), wan()] {
-        i["streamDecode"] = json!(true);
-        assert!(compile(&i).unwrap_err().contains("requires H3"));
+    // H3 still needs its latent upscale; LTX and Wan rows admit the control without one
+    // (P-02b2/P-02c2, pinned by the LTX/Wan tests below).
+    let mut no_upscale = base.clone();
+    no_upscale["streamDecode"] = json!(true);
+    assert!(compile(&no_upscale).unwrap_err().contains("requires H3"));
+}
+
+#[test]
+fn wan_stream_decode_replaces_the_whole_rgb_decoder() {
+    let mut i = wan();
+    let original = compile(&i).unwrap();
+    i["streamDecode"] = json!(true);
+    let g = compile(&i).unwrap();
+    assert_eq!(g["7"]["class_type"], "DEAS_WanStreamVideoSave");
+    // The single saver rides the KL latent the eager decoder read; Wan rows are video-only and
+    // stream scope never has a baseline product.
+    assert_eq!(
+        g["7"]["inputs"]["samples"],
+        original["6"]["inputs"]["samples"]
+    );
+    assert_eq!(g["7"]["inputs"]["vae"], json!(["V", 0]));
+    assert_eq!(
+        g["7"]["inputs"]["filename_prefix"],
+        original["7"]["inputs"]["filename_prefix"]
+    );
+    assert!(g["7"]["inputs"].get("images").is_none());
+    assert!(g["7"]["inputs"].get("audio").is_none());
+    assert!(g.get("6").is_none(), "whole RGB node 6");
+    assert!(g.get("B7").is_none());
+    i.as_object_mut().unwrap().remove("streamDecode");
+    assert_eq!(compile(&i).unwrap().to_string(), original.to_string());
+}
+
+#[test]
+fn wan_stream_decode_refuses_post_and_animated_images() {
+    let mut base = wan();
+    base["streamDecode"] = json!(true);
+    for (field, value, reason) in [
+        ("faceRefine", face_block(), "full-IMAGE"),
+        ("videoPost", json!({"rtx":{"denoise":"High"}}), "full-IMAGE"),
+        (
+            "output",
+            json!({"container":"Animated WebP"}),
+            "video container",
+        ),
+    ] {
+        let mut i = base.clone();
+        i[field] = value;
+        assert!(compile(&i).unwrap_err().contains(reason), "{field}");
     }
+}
+
+#[test]
+fn ltx_stream_decode_replaces_the_whole_rgb_decoder() {
+    let mut i = ltx();
+    i["latentUpscale"] = json!({"model":"LTX2/ltx_spatial_upscaler.safetensors","scale":2});
+    let original = compile(&i).unwrap();
+    i["streamDecode"] = json!(true);
+    let g = compile(&i).unwrap();
+    for id in ["B7", "7"] {
+        assert_eq!(g[id]["class_type"], "DEAS_LTXStreamVideoSave");
+        assert_eq!(g[id]["inputs"]["vae"], json!(["V", 0]));
+        assert_eq!(g[id]["inputs"]["audio_vae"], json!(["AV", 0]));
+        assert_eq!(
+            g[id]["inputs"]["filename_prefix"],
+            original[id]["inputs"]["filename_prefix"]
+        );
+        assert!(g[id]["inputs"].get("audio").is_none());
+        assert!(g[id]["inputs"].get("images").is_none());
+    }
+    // B7 rides the pre-upscale latent (exactly what the eager B6 decoded), 7 the upscaled one.
+    assert_eq!(
+        g["B7"]["inputs"]["samples"],
+        original["B6"]["inputs"]["samples"]
+    );
+    assert_eq!(g["7"]["inputs"]["samples"], json!(["U", 0]));
+    assert_eq!(g["7"]["inputs"]["baseline"], json!(["B7", 1]));
+    // The eager decode/trim/audio legs die.
+    for id in ["6", "TR", "AD", "B6", "TRB"] {
+        assert!(g.get(id).is_none(), "whole RGB node {id}");
+    }
+    assert_eq!(g["U"], original["U"]);
+    i.as_object_mut().unwrap().remove("streamDecode");
+    assert_eq!(compile(&i).unwrap().to_string(), original.to_string());
+}
+
+#[test]
+fn ltx_stream_decode_needs_no_upscale_and_keeps_one_saver() {
+    let mut i = ltx();
+    let original = compile(&i).unwrap();
+    i["streamDecode"] = json!(true);
+    let g = compile(&i).unwrap();
+    assert_eq!(g["7"]["class_type"], "DEAS_LTXStreamVideoSave");
+    // The single saver rides the sampled latent the eager decoder read.
+    assert_eq!(
+        g["7"]["inputs"]["samples"],
+        original["6"]["inputs"]["samples"]
+    );
+    assert!(g.get("B7").is_none());
+    assert!(g["7"]["inputs"].get("baseline").is_none());
+    for id in ["6", "TR", "AD"] {
+        assert!(g.get(id).is_none(), "whole RGB node {id}");
+    }
+}
+
+#[test]
+fn ltx_stream_decode_refuses_segments_post_and_animated_images() {
+    let mut base = ltx();
+    base["streamDecode"] = json!(true);
+    for (field, value, reason) in [
+        ("faceRefine", face_block(), "full-IMAGE"),
+        ("videoPost", json!({"rtx":{"denoise":"High"}}), "full-IMAGE"),
+        (
+            "output",
+            json!({"container":"Animated WebP"}),
+            "video container",
+        ),
+    ] {
+        let mut i = base.clone();
+        i[field] = value;
+        assert!(compile(&i).unwrap_err().contains(reason), "{field}");
+    }
+    let mut segment = base.clone();
+    segment["ltx"]["continuity"] = json!({"session":"deas","sourceId":"clip-1","action":"","capture":true,"outputMode":"segment"});
+    assert!(compile(&segment).unwrap_err().contains("full timeline"));
 }
 
 #[test]
@@ -979,10 +1096,145 @@ fn relay_vsr_runs_behind_the_baseline_gate_for_every_video_family() {
             "relayVsrVaes",
             vec!["relayvsr_flash_vae_x4_fp32.safetensors"]
         )));
-        // H3 streaming decode cannot carry a full-IMAGE post stage.
+        // P-02d: RelayVSR is streamable, so the Stream control moves the chain into saver 7.
         i["streamDecode"] = json!(true);
-        assert!(compile(&i).is_err());
+        let streamed = compile(&i).unwrap();
+        assert_eq!(
+            streamed["7"]["class_type"],
+            crate::jobs_video_post::POST_STREAM_SAVER
+        );
+        assert_eq!(streamed["7"]["inputs"]["images"], decoded);
+        assert!(streamed.get("RVD").is_none() && streamed.get("PG").is_none());
     }
+}
+
+#[test]
+fn streamed_post_chain_moves_into_saver_7_behind_the_baseline_for_every_family() {
+    // PLAN P-02d2: `streamDecode` with a streamable chain keeps the house decode and baseline and
+    // turns saver 7 into the windowed post saver; the whole-clip chain nodes and the gate vanish.
+    let post = json!({
+        "relayVsr":{"scale":2,"model":"relayvsr_x2.safetensors","vae":"relayvsr_flash_vae_x2.safetensors"},
+        "frameGeneration":{"engine":"rife","multiplier":2,"model":"rife_v4.26.safetensors"}
+    });
+    for (mut i, decoded, audio) in [
+        (ltx(), json!(["6", 0]), Some(json!(["AD", 0]))),
+        (wan(), json!(["6", 0]), None),
+        (h3(), json!(["SD", 0]), Some(json!(["SD", 1]))),
+    ] {
+        i["videoPost"] = post.clone();
+        let whole = compile(&i).unwrap();
+        i["streamDecode"] = json!(true);
+        let g = compile(&i).unwrap();
+        let saver = &g["7"];
+        assert_eq!(
+            saver["class_type"],
+            crate::jobs_video_post::POST_STREAM_SAVER
+        );
+        let inputs = &saver["inputs"];
+        assert_eq!(inputs["images"], decoded, "{}", i["family"]);
+        assert_eq!(inputs["audio"], audio.clone().unwrap_or(Value::Null));
+        assert_eq!(inputs["baseline"], json!(["B7", 1]));
+        // The saver multiplies the rate itself: it gets the decode's own rate, like B7.
+        assert_eq!(inputs["frame_rate"], whole["B7"]["inputs"]["frame_rate"]);
+        assert_eq!(inputs["relay_model"], json!(["RVM", 0]));
+        assert_eq!(inputs["relay_vae"], json!(["RVV", 0]));
+        assert_eq!(inputs["relay_detail"], json!(1.0));
+        assert_eq!(inputs["relay_memory_saver"], json!(true));
+        assert_eq!(inputs["interp_model"], json!(["PFL", 0]));
+        assert_eq!(inputs["multiplier"], json!(2));
+        assert!(inputs.get("pingpong").is_none() && inputs.get("pass_frames").is_none());
+        for key in [
+            "codec",
+            "container",
+            "bit_depth",
+            "quality",
+            "filename_prefix",
+            "save_output",
+            "seed",
+        ] {
+            assert_eq!(inputs[key], whole["7"]["inputs"][key], "{key}");
+        }
+        assert_eq!(g["RVM"]["inputs"]["unet_name"], "relayvsr_x2.safetensors");
+        assert_eq!(
+            g["RVV"]["inputs"]["vae_name"],
+            "relayvsr_flash_vae_x2.safetensors"
+        );
+        assert_eq!(g["PFL"]["inputs"]["model_name"], "rife_v4.26.safetensors");
+        // The baseline product is byte-identical; no whole-clip chain node and no gate remain.
+        assert_eq!(g["B7"], whole["B7"]);
+        for id in ["PG", "RVC", "RVK", "RVD", "RVS", "PF", "PM"] {
+            assert!(g.get(id).is_none(), "{id} in {}", i["family"]);
+        }
+        assert!(!g.as_object().unwrap().values().any(|n| n["class_type"]
+            .as_str()
+            .is_some_and(|c| c.ends_with("StreamVideoSave"))));
+        // Requirements follow the intent, so prepare still checks every model file.
+        let mut plain = i.clone();
+        plain.as_object_mut().unwrap().remove("streamDecode");
+        assert_eq!(requirements(&i), requirements(&plain));
+    }
+    // H3 with a latent upscale: the pre-upscale decode stays the baseline, the chain reads the
+    // upscale decode, and its audio is a lazy saver input instead of a gate pass-through.
+    let mut i = h3();
+    i["latentUpscale"] =
+        json!({"model":"minimax_h3_latent_upscaler.safetensors","scale":2,"steps":1,"denoise":0.2});
+    i["videoPost"] = json!({"upscaleModel":"2x.safetensors"});
+    let whole = compile(&i).unwrap();
+    i["streamDecode"] = json!(true);
+    let g = compile(&i).unwrap();
+    assert_eq!(g["B7"], whole["B7"]);
+    assert_eq!(g["U"], whole["U"]);
+    assert_eq!(g["7"]["inputs"]["images"], json!(["SD", 0]));
+    assert_eq!(g["7"]["inputs"]["audio"], json!(["SD", 1]));
+    assert_eq!(g["7"]["inputs"]["upscale_model"], json!(["PU", 0]));
+    assert!(g.get("PG").is_none() && g.get("PM").is_none());
+}
+
+#[test]
+fn streamed_post_chain_admits_only_streamable_chains() {
+    let relay = json!({"relayVsr":{"scale":2,"model":"relayvsr_x2.safetensors","vae":"relayvsr_flash_vae_x2.safetensors"}});
+    for mut i in [h3(), ltx(), wan()] {
+        i["streamDecode"] = json!(true);
+        i["videoPost"] = relay.clone();
+        assert!(compile(&i).is_ok(), "{}", i["family"]);
+        assert!(stream_candidate(&i));
+        for chain in [
+            json!({"rtx":{"denoise":"High"}}),
+            json!({"upscaleModel":"2x.safetensors","frameGeneration":{"engine":"rtx","multiplier":2,"mode":"HIGH"}}),
+            json!({"upscaleModel":"2x.safetensors","loop":{"backend":"rife","model":"rife_v4.26.safetensors","audio":"crossfade"}}),
+        ] {
+            let mut bad = i.clone();
+            bad["videoPost"] = chain;
+            assert!(
+                compile(&bad).unwrap_err().contains("full-IMAGE"),
+                "{}",
+                i["family"]
+            );
+            assert!(!stream_candidate(&bad));
+        }
+        let mut face = i.clone();
+        face["faceRefine"] = face_block();
+        if compile(&{
+            let mut plain = face.clone();
+            plain.as_object_mut().unwrap().remove("streamDecode");
+            plain
+        })
+        .is_ok()
+        {
+            assert!(compile(&face).unwrap_err().contains("Face Refine"));
+        }
+        assert!(!stream_candidate(&face));
+    }
+    let mut derope = h3();
+    derope["streamDecode"] = json!(true);
+    derope["videoPost"] = json!({"derope":{"preset":"balanced","inject":0.48}});
+    assert!(compile(&derope).unwrap_err().contains("full-IMAGE"));
+    // Without the control nothing changes: the whole-clip chain behind the gate.
+    let mut plain = h3();
+    plain["videoPost"] = relay;
+    let g = compile(&plain).unwrap();
+    assert_eq!(g["7"]["class_type"], "DaSiWa_EnhancedVideoCombine");
+    assert_eq!(g["7"]["inputs"]["images"], json!(["PG", 0]));
 }
 
 #[test]
@@ -1488,6 +1740,52 @@ fn h3_derope_second_pass_sits_behind_the_baseline_gate() {
     let mut ltx_intent = ltx();
     ltx_intent["videoPost"] = i["videoPost"].clone();
     assert!(compile(&ltx_intent).unwrap_err().contains("derope"));
+}
+
+#[test]
+fn ref2va_face_refine_sees_the_reference_pictures_in_picture_order() {
+    let mut i = h3();
+    i["h3"]["mode"] = json!("REF2VA");
+    // Director order: images by slot, then timeline position; other media are not pictures.
+    i["h3"]["references"] = json!([]);
+    i["h3"]["media"] = json!([
+        {"slot":3,"type":"image","file":"deas-inputs/c.png"},
+        {"slot":0,"type":"image","file":"deas-inputs/a.png"},
+        {"slot":1,"type":"audio","file":"deas-inputs/voice.wav"},
+        {"slot":2,"type":"image","file":"deas-inputs/b.png"}
+    ]);
+    assert_eq!(
+        crate::jobs_video::h3_reference_pictures(&i),
+        vec![
+            json!("deas-inputs/a.png"),
+            json!("deas-inputs/b.png"),
+            json!("deas-inputs/c.png")
+        ]
+    );
+    i["faceRefine"] = face_block();
+    let g = compile(&i).unwrap();
+    assert_eq!(g["FRC"]["class_type"], "MiniMaxH3ReferenceToVideo");
+    for (n, file) in ["a", "b", "c"].iter().enumerate() {
+        assert_eq!(
+            g["FRC"]["inputs"][format!("ref_images.ref_image_{n}")],
+            json!([format!("FRI{n}"), 0])
+        );
+        assert_eq!(
+            g[format!("FRI{n}")]["inputs"]["image"],
+            json!(format!("deas-inputs/{file}.png"))
+        );
+    }
+    // The refine runs its own schedule from the generation's steps and scheduler.
+    assert_eq!(g["FR"]["inputs"]["steps"], g["Z"]["inputs"]["steps"]);
+    assert_eq!(g["FR"]["inputs"]["scheduler"], json!("simple"));
+    // Other modes keep the text-only conditioning.
+    let mut fl = h3();
+    fl["faceRefine"] = face_block();
+    assert!(crate::jobs_video::h3_reference_pictures(&fl).is_empty());
+    assert_eq!(
+        compile(&fl).unwrap()["FRC"]["class_type"],
+        "MiniMaxH3ImageToVideo"
+    );
 }
 
 #[test]
@@ -2748,6 +3046,20 @@ fn dump_tve_graphs() {
         i["videoPost"] = relay.clone();
         graphs[format!("{name}_relay_vsr")] = compile(&i).unwrap();
     }
+    // PLAN P-02d: the same chains streamed from the decoded frames (Stream control on).
+    for (name, mut i) in [("ltx", ltx()), ("wan", wan()), ("h3", h3())] {
+        i["streamDecode"] = json!(true);
+        i["videoPost"] = json!({"relayVsr":relay["relayVsr"].clone(),
+            "frameGeneration":{"engine":"rife","multiplier":2,"model":"rife_v4.26.safetensors"}});
+        graphs[format!("{name}_post_stream_relay_rife")] = compile(&i).unwrap();
+        i["videoPost"] = json!({"upscaleModel":"2x-AnimeSharpV4_RCAN.safetensors"});
+        graphs[format!("{name}_post_stream_upscale")] = compile(&i).unwrap();
+    }
+    let mut streamed_upscale = h3();
+    streamed_upscale["streamDecode"] = json!(true);
+    streamed_upscale["latentUpscale"] = json!({"model":"minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors","scale":1.5,"steps":3,"denoise":0.25});
+    streamed_upscale["videoPost"] = json!({"relayVsr":relay["relayVsr"].clone()});
+    graphs["h3_post_stream_latent_upscale"] = compile(&streamed_upscale).unwrap();
     let relay_enhance = json!({"recipeId":"video-enhance","version":1,"sourceVideo":"source.mp4","frameRate":24,"seed":7,
         "videoPost":{"relayVsr":relay["relayVsr"].clone()}});
     graphs["enhance_relay_vsr"] = compile(&relay_enhance).unwrap();
@@ -3554,11 +3866,12 @@ fn h3_face_refine_chains_after_decode_behind_the_baseline_gate() {
     assert_eq!(g["FR"]["inputs"]["audio"], json!(["SD", 1]));
     assert_eq!(g["FR"]["inputs"]["fps"], json!(["D", 8]));
     assert_eq!(g["FRG"]["inputs"]["model"], g["B"]["inputs"]["model"]);
-    // The 4-step fixture at 0.35 would run one step: refine extends the generation schedule.
-    assert_eq!(g["FRZ"]["inputs"]["sigmas"], json!(["FRB", 0]));
-    let mut own = g["Z"].clone();
-    own["inputs"]["steps"] = json!(6);
-    assert_eq!(g["FRB"], own);
+    // The adapter builds the face schedule (>= 2 steps) from the generation's steps/scheduler.
+    assert!(g.get("FRB").is_none() && g.get("FRZ").is_none());
+    assert_eq!(
+        (&g["FR"]["inputs"]["strength"], &g["FR"]["inputs"]["steps"]),
+        (&json!(0.35), &json!(4))
+    );
     // Generation guides stay out of the refine conditioning.
     assert_eq!(g["FRG"]["inputs"]["conditioning"], json!(["FRC", 0]));
     assert_eq!(
@@ -4522,13 +4835,14 @@ fn dials_reject_everything_this_version_does_not_send() {
             edit(&mut r["time"]);
         })
     };
-    // Family: MiniMax H3 video only, an empty list included. HyperFlow Flash is MiniMax H3 here.
+    // Family: the arm-aware wall — MiniMax H3 video OR the h3Edit.ref2img still
+    // arm, an empty list included. HyperFlow Flash is MiniMax H3 here.
     for mut other in [ltx(), wan()] {
         for rows in [json!([dial_row(1.0)]), json!([])] {
             other["dials"] = rows;
             assert!(compile(&other)
                 .unwrap_err()
-                .contains("MiniMax H3 video only"));
+                .contains("MiniMax H3 video or the h3Edit.ref2img still-image arm only"));
         }
     }
     let mut hyperflow = h3();
@@ -4594,9 +4908,9 @@ fn dials_reject_everything_this_version_does_not_send() {
         assert!(row(&|r| r[key] = json!(true)).contains("{dial, strength, on?, time?}"));
     }
 
-    // The file: inside dials/, portable, safetensors.
+    // The file: inside dials/, portable, safetensors — or a BARE name, which resolves to
+    // the seat (owner ruling 2026-12-17); a bare name is NOT in the bad list below.
     for bad in [
-        json!("h3_motion.safetensors"),
         json!("loras/dials/h3_motion.safetensors"),
         json!("dials/"),
         json!("dials"),
@@ -4630,6 +4944,21 @@ fn dials_reject_everything_this_version_does_not_send() {
         r.as_object_mut().unwrap().remove("dial");
     })
     .contains("inside dials/"));
+
+    // Owner ruling 2026-12-17: a bare name is legal and resolves to the seat form.
+    assert!(crate::jobs_video::validate_dial_row(
+        &json!({"dial":"h3_motion.safetensors","strength":1})
+    )
+    .is_ok());
+    assert!(crate::jobs_video::dial_file("h3_motion.safetensors"));
+    assert_eq!(
+        crate::jobs_video::dial_ref("h3_motion.safetensors"),
+        "dials/h3_motion.safetensors"
+    );
+    assert_eq!(
+        crate::jobs_video::dial_ref("dials/h3_motion.safetensors"),
+        "dials/h3_motion.safetensors"
+    );
 
     // Strength and the switch.
     for bad in [
@@ -5188,4 +5517,87 @@ fn relay_vsr_reads_the_source_tail_before_a_continued_h3_segment() {
         assert!(g.get("RVJ").is_none() && g.get("RVP").is_none() && g.get("RWD").is_none());
         assert_eq!(g["PG"]["inputs"]["image"], json!(["RVD", 0]));
     }
+}
+
+/// The exact intent of the failed queue row f4a51cbd (story f8861a59 step 0, job
+/// c1aa711f): a segment-output story row - sourceKind video, capture, overlapFrames 5,
+/// durationSeconds 2, frames 56, REF2VA with one media reference, shiftVideo/shiftAudio.
+fn segment_story_intent() -> Value {
+    let mut i = h3();
+    i["h3"]["mode"] = json!("REF2VA");
+    i["h3"]["references"] = json!([]);
+    i["h3"]["media"] = json!([{"type":"image","file":"deas-inputs/a.webp","slot":0}]);
+    i["h3"]["shiftVideo"] = json!(10);
+    i["h3"]["shiftAudio"] = json!(3);
+    i["h3"]["continuity"] = json!({"session":"slice3-cont","sourceId":"43db8a2a70d1bd12916d810ba0b61eb17cf453641e6ca3d03c83a5b5b9ecb7ef","sourceKind":"video","capture":true,"action":"the camera drifts left across the pattern","outputMode":"segment","overlapFrames":5,"durationSeconds":2});
+    i["frames"] = json!(56);
+    i["steps"] = json!(8);
+    i["sampler"] = json!("lcm");
+    i["scheduler"] = json!("beta");
+    i["width"] = json!(512);
+    i["height"] = json!(512);
+    i["cfg"] = json!(1.0);
+    i
+}
+
+#[test]
+fn the_segment_story_row_survives_ram_reserve_with_a_direct_latent_edge() {
+    // D6 (2026-12-17): the segment story row's compiled graph, AFTER the RAM-reserve
+    // pass, must keep SegmentDecode.latent SegmentPrepare-direct - the pack's segment
+    // validator (render_latent) rejects any other hop on that edge, which is what made
+    // the segment row die at the Guide while the full row rendered. The full-timeline
+    // row keeps its reserve byte-for-byte.
+    let i = segment_story_intent();
+    let mut g = compile(&i).unwrap();
+    crate::ram_reserve::apply(&mut g, &i);
+    assert_eq!(
+        g["SD"]["inputs"]["latent"],
+        json!(["SP", 0]),
+        "the segment row's latent edge stays SegmentPrepare-direct"
+    );
+    assert!(
+        g.get("RRSD").is_none(),
+        "no reserve pass-through on a segment row"
+    );
+
+    let mut full = segment_story_intent();
+    full["h3"]["continuity"]["outputMode"] = json!("full");
+    let mut fg = compile(&full).unwrap();
+    crate::ram_reserve::apply(&mut fg, &full);
+    assert_eq!(
+        fg["SD"]["inputs"]["latent"],
+        json!(["RRSD", 0]),
+        "the full-timeline row keeps its reserve"
+    );
+}
+
+#[test]
+#[ignore = "requires H3_CAPTURE_VALIDATOR pointing at the actual pack validation.py; no models or backend"]
+fn the_segment_story_row_passes_the_pack_validator_after_ram_reserve() {
+    // D6 (2026-12-17): the segment story row, compiled AND through the RAM-reserve
+    // pass, must satisfy the pack's own segment validation (the leg that killed it).
+    use std::io::Write;
+    let validator = std::env::var("H3_CAPTURE_VALIDATOR").expect("actual pack validation.py path");
+    let i = segment_story_intent();
+    let mut g = compile(&i).unwrap();
+    crate::ram_reserve::apply(&mut g, &i);
+    let mut child = std::process::Command::new("python")
+        .args(["-B", "-c",
+            "import json,runpy,sys; validate=runpy.run_path(sys.argv[1])['validate_capture_graph']; graph=json.load(sys.stdin); validate(graph,'G','segment'); print('VALIDATOR PASS')",
+            &validator])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(g.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("VALIDATOR PASS"));
 }

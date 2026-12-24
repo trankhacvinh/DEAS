@@ -21,7 +21,7 @@ use std::{
 pub struct Hardware {
     pub vendor: String,
     pub name: String,
-    /// NVIDIA: the `GPU-…` UUID from nvidia-smi. AMD: `AMD-<pci id>` from lspci.
+    /// NVIDIA: the `GPU-…` UUID from nvidia-smi. AMD: `AMD-<pci id>` from lspci (Linux) or DXGI (Windows).
     pub uuid: String,
     pub driver_version: String,
     /// NVIDIA: `major.minor` compute capability. AMD: the gfx target (gfx1030…
@@ -86,13 +86,24 @@ fn profile(versions: [&str; 3], index: &str, cuda: Option<&str>) -> Torch {
         cuda: cuda.map(str::to_owned),
     }
 }
+#[cfg(test)]
+pub(crate) fn profile_for_tests(versions: [&str; 3], index: &str, cuda: &str) -> Torch {
+    profile(versions, index, Some(cuda))
+}
 pub fn cpu() -> Torch {
-    // Deliberate existing CPU baseline, not Go's unpinned default profile.
-    profile(["2.8.0", "0.23.0", "2.8.0"], "cpu", None)
+    // CPU baseline aligned with the x86_64 NVIDIA profile (B-14, owner decision
+    // 2026-12-14): the 2.15 generation — torch 2.15.0, torchvision 0.29.2 (the
+    // cu134/cu135 pairing), torchaudio 2.11.1 (the cpu index's latest and the pair
+    // the audio runtime already proves). torchvision 0.29.2+cpu is published as
+    // py3-none x3 platforms (version-independent, cp312-compatible); torch 2.15.0+cpu
+    // cp312 wheels exist for Linux/Windows x86_64 (and even win_arm64, but torchaudio
+    // 2.11.1+cpu has no win_arm64 wheel, so the win_arm64 CPU block stays correct).
+    // Verified on the live cpu index 2026-12-14. Not Go's unpinned default.
+    profile(["2.15.0", "0.29.2", "2.11.1"], "cpu", None)
 }
 /// Installer-proven ROCm pins (dasiwa-comfyui-installer amd.go); the pins carry
 /// their `+rocm` build tag, so no index-family suffix is appended anywhere.
-/// `cuda: None` also routes node wheels to the cpu llama-cpp family.
+/// `cuda: None`; node wheels use the Vulkan llama-cpp family (`install::llama_family`).
 pub fn amd(target: &str) -> Torch {
     Torch {
         packages: [
@@ -104,13 +115,47 @@ pub fn amd(target: &str) -> Torch {
         cuda: None,
     }
 }
+/// NVIDIA's out-of-tree Torch index: the only publisher of the `+cu135` win_arm64
+/// wheels (download.pytorch.org ships no Windows ARM64 CUDA builds).
+pub const NVIDIA_WIN_ARM64_INDEX_URL: &str = "https://pypi.nvidia.com/nvtorch_oot/";
 pub fn select(h: &Hardware) -> Result<Torch, String> {
+    select_for(h, cfg!(all(windows, target_arch = "aarch64")))
+}
+/// The profile gate split by target so tests can exercise the Windows ARM64 branch
+/// on any host: `win_arm64` is the compile-time target decision, never a runtime flag.
+pub(crate) fn select_for(h: &Hardware, win_arm64: bool) -> Result<Torch, String> {
     let name = h.name.to_ascii_uppercase();
     let cc: f32 = h
         .compute_capability
         .parse()
         .map_err(|_| "NVIDIA_GPU: invalid compute capability; update nvidia-smi and re-plan")?;
     let driver = driver_parts(&h.driver_version)?;
+    if win_arm64 {
+        let legacy = name.contains("GTX 10")
+            || name.contains("PASCAL")
+            || name.contains("LEGACY")
+            || (6.0..6.2).contains(&cc);
+        if legacy {
+            return Err("NVIDIA_GPU: Windows ARM64 CUDA wheels require compute capability 7.5–12.x (no Pascal/CUDA 12.1 win_arm64 wheels)".into());
+        }
+        if !(7.5..13.0).contains(&cc) {
+            return Err("NVIDIA_GPU: supported baseline requires Pascal 6.0/6.1 or compute capability 7.5–12.x; no CPU fallback".into());
+        }
+        if driver < driver_floor(Some("13.5")).unwrap_or(&[580]).to_vec() {
+            return Err(
+                "NVIDIA_DRIVER: CUDA 13.5 requires driver >=580; update and re-plan".into(),
+            );
+        }
+        return Ok(Torch {
+            packages: [
+                "torch==2.15.0+cu135".into(),
+                "torchvision==0.29.2+cu135".into(),
+                "torchaudio==2.11.1+cu135".into(),
+            ],
+            index_url: NVIDIA_WIN_ARM64_INDEX_URL.into(),
+            cuda: Some("13.5".into()),
+        });
+    }
     let legacy = name.contains("GTX 10")
         || name.contains("PASCAL")
         || name.contains("LEGACY")
@@ -134,19 +179,22 @@ pub fn select(h: &Hardware) -> Result<Torch, String> {
     if !(7.5..13.0).contains(&cc) {
         return Err("NVIDIA_GPU: supported baseline requires Pascal 6.0/6.1 or compute capability 7.5–12.x; no CPU fallback".into());
     }
-    if driver < driver_floor(Some("13.0")).unwrap_or(&[580]).to_vec() {
+    if driver < driver_floor(Some("13.4")).unwrap_or(&[580]).to_vec() {
         return Err(
-            "NVIDIA_DRIVER: CUDA 13.0 requires Linux driver >=580; update and re-plan".into(),
+            "NVIDIA_DRIVER: CUDA 13.4 requires Linux driver >=580; update and re-plan".into(),
         );
     }
-    // Go config global/min_cuda_for_50xx=13.2; effectiveNVIDIACUDA maps
-    // all 13.x to the complete cu130 trio (including stable-ABI Audio 2.11).
+    // B-14 (owner decision 2026-12-14): align every CUDA 13.x GPU on the latest working
+    // pair — cu134 is download.pytorch.org's torch-2.15 family (its only version), the
+    // same trio the ARM64 cu135 profile carries, so the Triton 3.9 <-> Torch 2.15 pairing
+    // is guaranteed on both architectures. (Go's config maps 13.x to the cu130 trio;
+    // DEAS moves ahead of it.)
     Ok(modern_nvidia())
 }
 
 /// Build-time package selection only; does not claim that any GPU exists.
 pub(crate) fn modern_nvidia() -> Torch {
-    profile(["2.14.1", "0.29.1", "2.11.0"], "cu130", Some("13.0"))
+    profile(["2.15.0", "0.29.2", "2.11.1"], "cu134", Some("13.4"))
 }
 /// Dotted driver/toolkit version as number components. An unparsable version is a gate
 /// failure, never a silent pass; the driver string comes from `nvidia-smi`, not the frontend.
@@ -281,6 +329,37 @@ pub fn newer(current: &Torch, probed: Option<&Gpu>) -> Result<Option<Torch>, Str
             .then_some(target),
     )
 }
+/// The error for a planned NVIDIA card that no visible GPU matches by UUID — typically a card swap.
+/// It names what is visible and the in-app recovery, so nobody edits the owned manifests by hand.
+pub fn missing_planned_gpu(recorded: &Hardware, visible: &[Gpu]) -> String {
+    let names = visible
+        .iter()
+        .map(|gpu| gpu.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "NVIDIA_GPU: planned GPU {} ({}) is no longer visible (visible now: {}). After a GPU swap, select the new card under Backend → GPU (the backend must be stopped) or run Backend → Re-run installation; no manual manifest edit is needed",
+        recorded.name,
+        recorded.uuid,
+        if names.is_empty() { "none" } else { &names },
+    )
+}
+/// The visible card an explicit, user-confirmed maintenance action (reinstall, upgrade, PyTorch
+/// update) runs against: the planned card by UUID, else — after a card swap — the single visible
+/// NVIDIA GPU. Several visible cards without the planned one need an explicit Backend → GPU choice;
+/// no card is ever guessed. The caller still gates the replacement's Torch profile.
+pub fn planned_or_replacement(recorded: &Hardware, visible: Vec<Gpu>) -> Result<Gpu, String> {
+    if let Some(index) = visible.iter().position(|gpu| gpu.uuid == recorded.uuid) {
+        return Ok(visible
+            .into_iter()
+            .nth(index)
+            .expect("position is in range"));
+    }
+    if visible.len() == 1 {
+        return Ok(visible.into_iter().next().expect("one visible GPU"));
+    }
+    Err(missing_planned_gpu(recorded, &visible))
+}
 fn parse_line(line: &str) -> Result<Gpu, String> {
     let fields: Vec<_> = line.split(',').map(str::trim).collect();
     if fields.len() != 5
@@ -302,8 +381,19 @@ fn parse_line(line: &str) -> Result<Gpu, String> {
     })
 }
 /// Every visible GPU, in nvidia-smi index order. A `CUDA_VISIBLE_DEVICES` pin still narrows the list.
+/// Integrated NVIDIA SoCs also enumerate a Deep Learning Accelerator / NPU (`DLA-…`, `[N/A]`
+/// capability and memory); skip those non-GPU co-processors while still rejecting malformed GPU lines.
 pub fn parse_all(output: &str) -> Result<Vec<Gpu>, String> {
-    let lines: Vec<_> = output.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<_> = output
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter(|l| {
+            !l.split(',')
+                .next()
+                .map(str::trim)
+                .is_some_and(|uuid| uuid.starts_with("DLA-"))
+        })
+        .collect();
     if lines.is_empty() {
         return Err("NVIDIA_GPU: nvidia-smi returned no visible GPU; install/repair the NVIDIA driver and re-plan".into());
     }
@@ -457,16 +547,26 @@ mod tests {
     fn newer_profile_only_upgrades_within_the_device_class() {
         let gpu = fixture("NVIDIA GeForce 32 GB test GPU", "615.71.09", "12.0");
         let old = profile(["2.9.0", "0.24.0", "2.9.0"], "cu128", Some("12.8"));
+        let expected = if cfg!(all(windows, target_arch = "aarch64")) {
+            "torch==2.15.0+cu135"
+        } else {
+            "torch==2.15.0"
+        };
         assert_eq!(
             newer(&old, Some(&gpu)).unwrap().unwrap().packages[0],
-            "torch==2.14.1"
+            expected
         );
         assert!(newer(&select(&gpu.hardware()).unwrap(), Some(&gpu))
             .unwrap()
             .is_none());
-        // Never a downgrade: a legacy GPU profile is older than an existing newer pin.
+        // Never a downgrade: a legacy GPU profile is older than an existing newer pin
+        // (and refused on Windows ARM64, which has no Pascal CUDA wheels).
         let pascal = fixture("GTX 1080", "580.1.0", "6.1");
-        assert!(newer(&old, Some(&pascal)).unwrap().is_none());
+        if cfg!(all(windows, target_arch = "aarch64")) {
+            assert!(newer(&old, Some(&pascal)).is_err());
+        } else {
+            assert!(newer(&old, Some(&pascal)).unwrap().is_none());
+        }
         assert!(newer(&old, Some(&fixture("GPU", "570.1.0", "12.0"))).is_err());
         assert!(newer(&old, None).is_err());
         let old_cpu = profile(["2.7.0", "0.22.0", "2.7.0"], "cpu", None);
@@ -484,16 +584,16 @@ mod tests {
             "RTX 4090",
             "RTX 2080",
         ] {
-            let p = select(&fixture(name, "615.71.09", "12.0").hardware()).unwrap();
+            let p = select_for(&fixture(name, "615.71.09", "12.0").hardware(), false).unwrap();
             assert_eq!(
                 p.packages,
-                ["torch==2.14.1", "torchvision==0.29.1", "torchaudio==2.11.0"]
+                ["torch==2.15.0", "torchvision==0.29.2", "torchaudio==2.11.1"]
             );
-            assert!(p.index_url.ends_with("cu130"));
+            assert!(p.index_url.ends_with("cu134"));
         }
         for name in ["GTX 1080", "Pascal", "Tesla P100"] {
             assert_eq!(
-                select(&fixture(name, "580.1.0", "6.1").hardware())
+                select_for(&fixture(name, "580.1.0", "6.1").hardware(), false)
                     .unwrap()
                     .packages[0],
                 "torch==2.4.1"
@@ -505,18 +605,45 @@ mod tests {
             ("615.1", "5.2"),
             ("bad", "12.0"),
         ] {
-            assert!(select(&fixture("GPU", driver, cc).hardware()).is_err());
+            assert!(select_for(&fixture("GPU", driver, cc).hardware(), false).is_err());
         }
-        assert!(select(&fixture("GTX 1080", "520.1.0", "6.1").hardware()).is_err());
+        assert!(select_for(&fixture("GTX 1080", "520.1.0", "6.1").hardware(), false).is_err());
         assert!(parse("").is_err());
         assert!(parse("GPU-a, A, 615.1, 12.0, 8192\nGPU-b, B, 615.1, 12.0, 8192").is_err());
         assert!(parse("GPU-a, A, 615.1, 12.0, not-a-number").is_err());
+    }
+    /// Windows ARM64 has no PyTorch CPU or Pascal wheels: only the NVIDIA out-of-tree
+    /// `+cu135` trio, gated on compute capability 7.5–12.x and the CUDA 13.5 driver floor.
+    #[test]
+    fn win_arm64_selects_the_nvidia_out_of_tree_cu135_profile() {
+        let gpu = fixture("NVIDIA ARM64 test GPU", "621.40", "12.1");
+        let torch = select_for(&gpu.hardware(), true).unwrap();
+        assert_eq!(torch.index_url, NVIDIA_WIN_ARM64_INDEX_URL);
+        assert_eq!(torch.cuda.as_deref(), Some("13.5"));
+        assert_eq!(
+            torch.packages,
+            [
+                "torch==2.15.0+cu135",
+                "torchvision==0.29.2+cu135",
+                "torchaudio==2.11.1+cu135"
+            ]
+        );
+        // Legacy Pascal: no win_arm64 CUDA 12.1 wheels exist, so the name/capability is refused.
+        let pascal = fixture("ARM64 legacy test GPU", "621.40", "6.1");
+        let error = select_for(&pascal.hardware(), true).unwrap_err();
+        assert!(error.contains("NVIDIA_GPU"), "{error}");
+        // A driver below the CUDA 13.5 floor is refused.
+        let old = fixture("NVIDIA ARM64 test GPU", "575.0", "12.1");
+        let error = select_for(&old.hardware(), true).unwrap_err();
+        assert!(error.contains("NVIDIA_DRIVER"), "{error}");
+        assert_eq!(driver_floor(Some("13.5")), Some(&[580][..]));
     }
     /// The planning gate and the start gate must agree about which driver can run which CUDA.
     #[test]
     fn driver_floors_match_the_profile_gates() {
         assert_eq!(driver_floor(Some("13.0")), Some(&[580][..]));
         assert_eq!(driver_floor(Some("13.2")), Some(&[580][..]));
+        assert_eq!(driver_floor(Some("13.4")), Some(&[580][..]));
         assert_eq!(driver_floor(Some("12.8")), Some(&[525][..]));
         assert_eq!(driver_floor(Some("12.1")), Some(&[525, 60, 13][..]));
         assert_eq!(driver_floor(Some("11.8")), Some(&[450][..]));
@@ -530,7 +657,20 @@ mod tests {
             ("unparsable", false),
         ] {
             assert_eq!(
-                select(&fixture("NVIDIA GeForce RTX 4070", driver, "8.9").hardware()).is_ok(),
+                select_for(
+                    &fixture("NVIDIA GeForce RTX 4070", driver, "8.9").hardware(),
+                    false
+                )
+                .is_ok(),
+                passes,
+                "{driver}"
+            );
+            assert_eq!(
+                select_for(
+                    &fixture("NVIDIA GeForce RTX 4070", driver, "8.9").hardware(),
+                    true
+                )
+                .is_ok(),
                 passes,
                 "{driver}"
             );
@@ -539,10 +679,15 @@ mod tests {
                 passes,
                 "{driver}"
             );
+            assert_eq!(
+                check_driver_floor(Some("13.5"), driver).is_ok(),
+                passes,
+                "{driver}"
+            );
         }
         for (driver, passes) in [("525.60.13", true), ("525.60.12", false)] {
             assert_eq!(
-                select(&fixture("GTX 1080", driver, "6.1").hardware()).is_ok(),
+                select_for(&fixture("GTX 1080", driver, "6.1").hardware(), false).is_ok(),
                 passes,
                 "{driver}"
             );
@@ -722,6 +867,23 @@ mod tests {
         println!("{}", serde_json::to_string(&torch).unwrap());
     }
     #[test]
+    fn parse_all_skips_integrated_dla_npu_rows() {
+        let output = concat!(
+            "GPU-00000000-0000-0000-0000-000000000001, NVIDIA ARM64 test GPU, 621.40, 12.1, 98304\r\n",
+            "DLA-00000000-0000-0000-0000-000000000002, NVIDIA NPU, 621.40, [N/A], [N/A]\r\n"
+        );
+        let gpu = parse(output).unwrap();
+        assert_eq!(gpu.uuid, "GPU-00000000-0000-0000-0000-000000000001");
+        assert_eq!(gpu.compute_capability, "12.1");
+        assert_eq!(gpu.memory_total_mib, 98304);
+        // Only a DLA row with no real GPU still fails cleanly as no visible GPU.
+        assert!(parse_all(
+            "DLA-00000000-0000-0000-0000-000000000002, NVIDIA NPU, 621.40, [N/A], [N/A]\n"
+        )
+        .unwrap_err()
+        .contains("no visible GPU"));
+    }
+    #[test]
     fn reported_windows_4080_query_passes_unchanged() {
         let hardware = parse(
             "GPU-3a261b54-349e-40a0-c826-4f5cdd2cbdec, NVIDIA GeForce RTX 4080, 617.42, 8.9, 16384\r\n",
@@ -729,8 +891,18 @@ mod tests {
         .unwrap();
         assert_eq!(hardware.name, "NVIDIA GeForce RTX 4080");
         assert_eq!(
-            select(&hardware.hardware()).unwrap().cuda.as_deref(),
-            Some("13.0")
+            select_for(&hardware.hardware(), false)
+                .unwrap()
+                .cuda
+                .as_deref(),
+            Some("13.4")
+        );
+        assert_eq!(
+            select_for(&hardware.hardware(), true)
+                .unwrap()
+                .cuda
+                .as_deref(),
+            Some("13.5")
         );
     }
     #[cfg(unix)]

@@ -52,7 +52,7 @@ it('retained inline H3 editor waits for its tab and keeps shots, cards, drafts a
   await screen.findByRole('option',{name:'qwen'});
   fireEvent.change(screen.getByRole('combobox',{name:'Shots'}),{target:{value:'2'}});
   fireEvent.change(document.querySelector('[data-forge-shot="2"]')!,{target:{value:'turn left'}});
-  fireEvent.change(screen.getByRole('textbox',{name:'Card of Character 2'}),{target:{value:'blue coat'}});
+  fireEvent.change(screen.getByRole('textbox',{name:'Card of Subject 2'}),{target:{value:'blue coat'}});
   // Each step carries the writer's name for it (issue #83): readout, value text and the two ends.
   expect(document.querySelector('[data-forge-level="detail"] .forge-ladder-readout')?.textContent).toBe('5 · Standard');
   expect(document.querySelector('[data-forge-level="creativity"] .forge-ladder-readout')?.textContent).toBe('5 · Balanced');
@@ -63,7 +63,7 @@ it('retained inline H3 editor waits for its tab and keeps shots, cards, drafts a
   await screen.findByRole('button',{name:'Apply'});
   expect(forgeCalls().find(c=>c.route==='h3')!.body).toMatchObject({detail:7,shots:2,shot_briefs:['','turn left'],cast:{2:'blue coat'}});
   rerender(view(false));rerender(view(true));
-  expect(screen.getByRole('textbox',{name:'Card of Character 2'})).toHaveProperty('value','blue coat');
+  expect(screen.getByRole('textbox',{name:'Card of Subject 2'})).toHaveProperty('value','blue coat');
   expect(document.querySelector('[data-forge-shot="2"]')).toHaveProperty('value','turn left');
   expect(document.querySelector('[data-forge-draft="1"]')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'Apply'}));
@@ -125,7 +125,8 @@ const continuityRun: H3Context & { continuity: NonNullable<H3Context['continuity
   continuity: { source_kind: 'checkpoint' as const, session: 'session-a', clip_id: 'clip-a', overlap_frames: 22 as const, current_prompt: 'previous action', use_references: false as const },
 };
 
-it.each(['endpoint', 'root', 'source', 'session', 'overlap', 'current_prompt', 'duration', 'canvas', 'model'])('checkpoint Forge draft/history become stale after changing %s', async change => {
+// Not the canvas: H3 prompts carry no aspect ratio or resolution, so a canvas change keeps the draft (see the REF2VA test).
+it.each(['endpoint', 'root', 'source', 'session', 'overlap', 'current_prompt', 'duration', 'model'])('checkpoint Forge draft/history become stale after changing %s', async change => {
   const view = (run = continuityRun, endpoint = 'http://127.0.0.1:8188', root = '/env') => <I18nProvider><ForgeButton endpoint={endpoint} root={root} dialect="MiniMax H3" value="turn left" onApply={vi.fn()} h3={run}/></I18nProvider>;
   const { rerender } = render(view());
   fireEvent.click(screen.getByRole('button', { name: 'Prompt Forge' }));
@@ -480,7 +481,7 @@ it.each([
   fireEvent.change(screen.getByRole('combobox', { name: 'Write for' }), { target: { value: 'MiniMax H3' } });
   fireEvent.change(screen.getByRole('combobox', { name: 'Mode' }), { target: { value: 'REF2VA' } });
   fireEvent.click(await screen.findByText('a.png'));
-  expect(document.querySelector('.media-list li[data-mark]')?.getAttribute('data-mark')).toBe('Character 1');
+  expect(document.querySelector('.media-list li[data-mark]')?.getAttribute('data-mark')).toBe('Subject 1');
   fireEvent.change(screen.getByRole('combobox', { name: 'a.png' }), { target: { value: 'place' } });
   fireEvent.change(screen.getByRole('textbox', { name: 'Idea or prompt to enhance' }), { target: { value: 'Character 1 walks in' } });
   await waitFor(() => expect(screen.getByRole('option', { name: 'qwen' })).toBeTruthy());
@@ -520,7 +521,7 @@ it.each(['I2VA', 'FL2VA', 'L2VA', 'REF2VA'])('standalone H3 %s shows truthful vi
     { name: 'last.png', path: '/env/output/scenes/last.png', kind: 'file', symlink: false, media: 'image', size: 1, modified: 1 },
   ] }) : base(command, args));
   const { container } = render(<I18nProvider><PromptForge endpoint="http://127.0.0.1:8188" root="/env" outputDir="/env/output/" onSend={vi.fn()}/></I18nProvider>);
-  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: 'Let the model see the pictures (needs a vision model)' })).toBeNull();
   fireEvent.click(await screen.findByText('first.png'));
   if (mode === 'FL2VA') fireEvent.click(screen.getByText('last.png'));
   const toggle = screen.queryByRole('checkbox', { name: 'Let the model see the pictures (needs a vision model)' }) as HTMLInputElement | null;
@@ -539,7 +540,7 @@ it.each(['I2VA', 'FL2VA', 'L2VA', 'REF2VA'])('standalone H3 %s shows truthful vi
   expect(forgeCalls().at(-1)!.body).toMatchObject({ easy: mode === 'REF2VA', see_pictures: mode === 'REF2VA', references });
   fireEvent.click(screen.getAllByRole('button', { name: 'Remove picture' })[0]);
   if (mode === 'FL2VA') fireEvent.click(screen.getByRole('button', { name: 'Remove picture' }));
-  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: 'Let the model see the pictures (needs a vision model)' })).toBeNull();
   expect(container.querySelector('[data-forge-auto-see]')).toBeNull();
   if (mode === 'REF2VA') {
     fireEvent.change(container.querySelector('[data-forge-brief]')!, { target: { value: 'text only' } });
@@ -580,11 +581,14 @@ it('H3 hammer is the Director Forge for the run: context, shots, detail/creativi
   fireEvent.click(screen.getByRole('button', { name: 'Write' }));
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Result' })).toBeTruthy());
   const body = forgeCalls().find(c => c.route === 'h3')!.body;
-  expect(body).toMatchObject({ model: 'ollama:qwen', mode: 'REF2VA', brief: 'a duel', duration: 5, shots: 2, shot_briefs: ['', 'close-up'], detail: 5, creativity: 'daring', references: run.references, easy: false, output_canvas: { width: 1024, height: 576 } });
+  expect(body).toMatchObject({ model: 'ollama:qwen', mode: 'REF2VA', brief: 'a duel', duration: 5, shots: 2, shot_briefs: ['', 'close-up'], detail: 5, creativity: 'daring', references: run.references, easy: false });
   expect(body).not.toHaveProperty('continuity');
+  expect(body).not.toHaveProperty('output_canvas'); // H3 prompts carry no aspect ratio or resolution
   expect(typeof body.request_id).toBe('string');
-  // Another canvas: the draft no longer fits, Apply waits for a new draft; the history marks it.
+  // Another canvas keeps the draft (the writer never sees it); another duration does not fit, Apply waits for a new draft.
   rerender(view({ ...run, canvas: { width: 576, height: 1024 } }));
+  expect(screen.queryByText(/written for other settings/)).toBeNull();
+  rerender(view({ ...run, canvas: { width: 576, height: 1024 }, duration: 8 }));
   expect(screen.getByRole('status').textContent).toContain('written for other settings');
   expect((screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByRole('button', { name: 'Draft 1 ⚠' })).toBeTruthy();
@@ -717,14 +721,14 @@ it.each(['REF2VA', 'I2VA', 'FL2VA', 'L2VA'].flatMap(mode => ['replace', 'reorder
   fireEvent.click(screen.getByRole('button', { name: 'Prompt Forge' }));
   await screen.findByRole('option', { name: 'qwen' });
   const read = () => document.querySelector('[data-forge-read="1"]') as HTMLButtonElement;
-  fireEvent.change(screen.getByLabelText('Card of Character 1'), { target: { value: 'manual card' } });
+  fireEvent.change(screen.getByLabelText('Card of Subject 1'), { target: { value: 'manual card' } });
   fireEvent.click(read());
   const changed = change === 'replace' ? [{ ...refs[0], path: 'new.png' }, refs[1]] : [...refs].reverse();
   rerender(view(changed));
   expect(read().disabled).toBe(false);
   fireEvent.click(read());
   await act(async () => { pending[0].resolve({ text: 'stale card' }); });
-  expect((screen.getByLabelText('Card of Character 1') as HTMLTextAreaElement).value).toBe('manual card');
+  expect((screen.getByLabelText('Card of Subject 1') as HTMLTextAreaElement).value).toBe('manual card');
   expect(read().disabled).toBe(true); // the new read still owns the busy state
   rerender(view(refs));
   fireEvent.click(read());
@@ -732,7 +736,7 @@ it.each(['REF2VA', 'I2VA', 'FL2VA', 'L2VA'].flatMap(mode => ['replace', 'reorder
   expect(screen.queryByRole('alert')).toBeNull();
   expect(read().disabled).toBe(true);
   await act(async () => { pending[2].resolve({ text: 'current card' }); });
-  expect((screen.getByLabelText('Card of Character 1') as HTMLTextAreaElement).value).toBe('current card');
+  expect((screen.getByLabelText('Card of Subject 1') as HTMLTextAreaElement).value).toBe('current card');
   expect(read().disabled).toBe(false);
 });
 
@@ -746,11 +750,11 @@ it('H3 group cards deduplicate characters without changing reference order, supp
  await screen.findByRole('option', { name: 'qwen' });
  expect([...document.querySelectorAll('[data-forge-read]')].map(b => b.getAttribute('data-forge-read'))).toEqual(['1', '2', '3']);
  fireEvent.click(document.querySelector('[data-forge-read="2"]')!);
- await waitFor(() => expect((screen.getByLabelText('Card of Character 2') as HTMLTextAreaElement).value).toBe('adult woman, red coat'));
+ await waitFor(() => expect((screen.getByLabelText('Card of Subject 2') as HTMLTextAreaElement).value).toBe('adult woman, red coat'));
  expect(forgeCalls().find(c => c.route === 'cast')!.body).toMatchObject({ character:2, references:refs });
- fireEvent.change(screen.getByLabelText('Card of Character 3'), { target:{value:'no longer present'} });
+ fireEvent.change(screen.getByLabelText('Card of Subject 3'), { target:{value:'no longer present'} });
  rerender(view([refs[0]]));
- expect(screen.queryByLabelText('Card of Character 3')).toBeNull();
+ expect(screen.queryByLabelText('Card of Subject 3')).toBeNull();
  fireEvent.click(screen.getByRole('button', { name:'Write' }));
  await screen.findByRole('textbox', { name:'Result' });
  expect(forgeCalls().find(c => c.route === 'h3')!.body.references).toEqual([refs[0]]);
@@ -785,9 +789,9 @@ it.each(['I2VA', 'FL2VA', 'L2VA'])('H3 %s frame Cast uses explicit identities fo
   expect(keys()).toEqual(['2','3','4']);
   await waitFor(() => expect(document.querySelector('[data-forge-read="2"]')).toHaveProperty('disabled', false));
   fireEvent.click(document.querySelector('[data-forge-read="2"]')!);
-  await waitFor(() => expect((screen.getByLabelText('Card of Character 2') as HTMLTextAreaElement).value).toBe('adult in a red coat'));
+  await waitFor(() => expect((screen.getByLabelText('Card of Subject 2') as HTMLTextAreaElement).value).toBe('adult in a red coat'));
   expect(forgeCalls().find(c => c.route === 'cast')!.body).toMatchObject({mode,character:2,references:refs,redo:false});
-  fireEvent.change(screen.getByLabelText('Card of Character 4'),{target:{value:'  edited adult  '}});
+  fireEvent.change(screen.getByLabelText('Card of Subject 4'),{target:{value:'  edited adult  '}});
   fireEvent.click(screen.getByRole('button',{name:'Write'}));
   await screen.findByRole('textbox',{name:'Result'});
   expect(forgeCalls().filter(c => c.route === 'h3').at(-1)!.body).toMatchObject({mode,references:refs,easy:false,cast:{2:'adult in a red coat',4:'edited adult'}});
@@ -876,7 +880,7 @@ it('H3 cast cards: one per labelled Character / place, Read fills a card, filled
   expect([...document.querySelectorAll('[data-forge-read]')].map(b => b.getAttribute('data-forge-read'))).toEqual(['1', '2', 'place']);
   await waitFor(() => expect(document.querySelector('[data-forge-read="1"]')).toHaveProperty('disabled', false));
   fireEvent.click(document.querySelector('[data-forge-read="1"]')!);
-  await waitFor(() => expect((screen.getByLabelText('Card of Character 1') as HTMLTextAreaElement).value).toBe('tall woman, red coat'));
+  await waitFor(() => expect((screen.getByLabelText('Card of Subject 1') as HTMLTextAreaElement).value).toBe('tall woman, red coat'));
   expect(forgeCalls().find(c => c.route === 'cast')!.body).toMatchObject({ model: 'ollama:qwen', mode: 'REF2VA', character: 1, references: refs, brief: 'a duel', redo: false });
   fireEvent.change(screen.getByLabelText('Card of Place'), { target: { value: '  old  harbour ' } });
   fireEvent.click(screen.getByRole('button', { name: 'Write' }));

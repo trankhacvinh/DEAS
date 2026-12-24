@@ -1,10 +1,10 @@
 # DEAS RunPod — Phase 1 engineering plan
 
-Status: planning only; no container build or GPU acceptance. Baseline: 3e9c9e49565fa7780db0b4e1d40dda737f022420 (DEAS 0.4.1). Keep main unchanged. Phase 2 native web is out of scope until Phase 1 acceptance.
+Historical baseline (December 9): planning only; no container build or GPU acceptance. Baseline: 3e9c9e49565fa7780db0b4e1d40dda737f022420 (DEAS 0.4.1). Keep main unchanged. Phase 2 native web is out of scope until Phase 1 acceptance.
 
 ## Source findings
 - React 19, TypeScript 5.9, Vite 7, Tauri 2 and native Rust. Build via npm ci, npm run build, cargo build --locked (build-linux.sh); Linux CI uses Ubuntu 24.04 and WebKitGTK 4.1.
-- Managed installer owns uv, Python 3.12, venv, ComfyUI and selected DaSiWa/node dependencies. Current modern NVIDIA profile is torch 2.14.1, torchvision 0.29.1, torchaudio 2.11.0, cu130, driver floor R580. See src-tauri/src/install{,_torch,_defaults}.rs and backend.rs.
+- Managed installer owns uv, Python 3.12, venv, ComfyUI and selected DaSiWa/node dependencies. At that baseline, the modern NVIDIA profile was torch 2.14.1, torchvision 0.29.1, torchaudio 2.11.0, cu130, driver floor R580. See src-tauri/src/install{,_torch,_defaults}.rs and backend.rs.
 - Existing backend requires verified manifests and exact GPU UUID. Reuse backend_set_gpu and existing approval/ownership checks for an explicit cloud-only, single-visible-compatible-GPU rebind before backend start. Never bypass manifests, path or ownership guards. Default environment path is beside executable; introduce opt-in cloud paths. Persist native app data and WebKit preferences, not only models.
 - Downloads already implement queue restoration, partial resume conditional on trusted size/hash, model deletion and size metadata; add actual filesystem free-space checks and bounded cache cleanup. Source caps 128 GiB/file, 256 GiB/job and 3600 s transfer; documentation contains older limits. These are transfer guards, not volume-size caps.
 - Agent API is optional, loopback-only, not a full native web replacement. Keep disabled in Phase 1.
@@ -27,3 +27,5 @@ Status: planning only; no container build or GPU acceptance. Baseline: 3e9c9e495
 - [H3 VAEs](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/vae)
 
 Initial repository tree inventory and targeted source/document review only; full file-by-file review, dependency resolution, build, RunPod template creation and hardware tests are still open. Follow AGENTS.md and project rules; avoid unrelated changes.
+
+For the v0.4.30 candidate, see [the deployment upgrade notes](RUNPOD-DEPLOY.md#updating-an-existing-volume-to-the-v0430-candidate). The historical profile is not the current seed profile.

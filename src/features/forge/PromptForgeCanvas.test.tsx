@@ -79,7 +79,8 @@ it('standalone H3 offers canonical Settings choices and sends only the consumed 
   expect(screen.getByText('Resolved canvas: 1216 × 832')).toBeTruthy();
   expect(send).not.toHaveBeenCalled(); expect(h3Calls()).toEqual([]);
   await write();
-  expect(h3Calls()[0].body).toMatchObject({ output_canvas: { width: 1216, height: 832 }, mode: 'T2VA' });
+  expect(h3Calls()[0].body).toMatchObject({ mode: 'T2VA' });
+  expect(h3Calls()[0].body).not.toHaveProperty('output_canvas'); // the canvas is Studio's, not the prompt's
   expect(screen.getByText('Written for: 1216 × 832')).toBeTruthy(); expect(send).not.toHaveBeenCalled();
   fireEvent.change(document.querySelector('[data-forge-result]')!, { target: { value: 'Edited H3 text' } });
   fireEvent.click(button('[data-forge-send]'));
@@ -105,14 +106,16 @@ it('H3 cannot invent an Auto canvas when the current Studio context is unavailab
 it('H3 Auto uses actual effective geometry and Custom uses the same snapped Settings calculation', async () => {
   const send = vi.fn();
   render(view(send, { ...baseContext, effective: { width: 1408, height: 704 } })); await ready();
-  chooseAspect('auto'); await write(); expect(h3Calls()[0].body.output_canvas).toEqual({ width: 1408, height: 704 });
+  chooseAspect('auto'); await write(); expect(h3Calls()[0].body).not.toHaveProperty('output_canvas');
+  expect(screen.getByText('Written for: 1408 × 704')).toBeTruthy();
   chooseAspect('custom');
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Ratio width' }), { target: { value: '2' } });
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Ratio height' }), { target: { value: '3' } });
   expect(screen.getByText('Resolved canvas: 832 × 1248')).toBeTruthy();
   fireEvent.click(button('[data-forge-write]'));
   await waitFor(() => expect(h3Calls()).toHaveLength(2));
-  expect(h3Calls()[1].body.output_canvas).toEqual({ width: 832, height: 1248 });
+  expect(h3Calls()[1].body).not.toHaveProperty('output_canvas');
+  expect(screen.getByText('Written for: 832 × 1248')).toBeTruthy();
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Ratio width' }), { target: { value: '0' } });
   expect(button('[data-forge-write]').disabled).toBe(true); expect(button('[data-forge-send]').disabled).toBe(true);
   expect(screen.getByText(/This ratio or canvas is invalid/)).toBeTruthy();
@@ -246,4 +249,11 @@ it('unmounting H3 invalidates its pending response and a later mount starts with
   render(view(send)); await ready();
   expect((document.querySelector('[data-forge-result]') as HTMLTextAreaElement).value).toBe(''); expect(screen.queryByText('stale warning')).toBeNull();
   expect(send).not.toHaveBeenCalled();
+});
+
+it('the tab keeps the model compatibility note out of the picker (owner: not needed there)', async () => {
+  render(view(vi.fn())); await ready();
+  // The selected LLM is remote, so the check would carry a note; the Prompt Forge tab no longer shows it.
+  expect(screen.getByRole('combobox', { name: 'LLM model' })).toBeTruthy();
+  expect(document.querySelector('[data-model-integrity]')).toBeNull();
 });

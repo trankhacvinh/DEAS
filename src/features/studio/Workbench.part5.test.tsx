@@ -258,7 +258,7 @@ test('history restores independent latent post settings without submitting or ch
 });
 
 test('history restores exact rich settings without probing or submitting and keeps native queue snapshots immutable',async()=>{
- const original=recentHistoryRecord({...historicalImage,loras:[{name:'style.safetensors',strength:0.75}],options:{attention:'sdpa',cache:{node:'EasyCache',threshold:0.03},compile:'inductor',vaeTile:1536},imageReference:{visionModel:'vision.safetensors',images:[{image:'second.png',strength:0.2},{image:'first.png',strength:0.9}]},refine:{width:2432,height:1664,denoise:0.35},imageFormat:'webp',imageCompression:83});
+ const original=recentHistoryRecord({...historicalImage,loras:[{name:'style.safetensors',strength:0.75}],options:{attention:'sdpa',cache:{node:'EasyCache' as const,threshold:0.03},compile:'inductor',vaeTile:1536},imageReference:{visionModel:'vision.safetensors',images:[{image:'second.png',strength:0.2},{image:'first.png',strength:0.9}]},refine:{width:2432,height:1664,denoise:0.35},imageFormat:'webp' as const,imageCompression:83});
  const encoded=JSON.stringify(original);
  const live={...heldJob('existing-native-job','failed'),intent:{...historicalImage,positivePrompt:'Immutable existing run'}};
  vi.mocked(readCurrentWorkbench).mockResolvedValue(collection([live]));
@@ -473,7 +473,7 @@ test('history source collision stays unresolved until explicit Media selection a
 });
 
 test('history native references require explicit ordered replacement and reselect after same-origin backend-prefix changes',async()=>{
- const original=recentHistoryRecord({...historicalImage,checkpoint:'qwen.safetensors',width:1024,height:1024,diffusion:{textEncoder:'qwen3vl_8b.safetensors',clipType:'qwen_image',vae:'qwen_image_2.1_vae.safetensors'},nativeImageReference:{method:'qwen-image-2.1',images:['same.png','second.png']}});
+ const original=recentHistoryRecord({...historicalImage,checkpoint:'qwen.safetensors',width:1024,height:1024,diffusion:{textEncoder:'qwen3vl_8b.safetensors',clipType:'qwen_image',vae:'qwen_image_2.1_vae.safetensors'},nativeImageReference:{method:'qwen-image-2.1' as const,images:['same.png','second.png']}});
  const before=JSON.stringify(original),input='/environment-B/input';
  vi.mocked(scanModels).mockResolvedValue(referenceModels());
  vi.mocked(checkRecipePrerequisites).mockResolvedValue({...refsEvidence,allowlist:{...refsEvidence.allowlist,nodes:[...refsEvidence.allowlist.nodes,...referenceNodes,'UNETLoader','CLIPLoader','VAELoader'],images:['same.png','second.png'],textEncoders:['qwen3vl_8b.safetensors'],vaes:['qwen_image_2.1_vae.safetensors']}});
@@ -570,12 +570,12 @@ test('H3 duplicate pictures keep independent editors, moves and removal; Run upl
  fireEvent.change(document.querySelector('[data-ref-label]')!,{target:{value:'style'}});
  fireEvent.change(document.querySelector('[data-ref-instructions]')!,{target:{value:'Use the colors'}});
  fireEvent.click(within(screen.getByRole('dialog',{name:'Edit same.png'})).getByRole('button',{name:'Close'}));
- expect(rows()[0].querySelector('.reference-card-summary')?.textContent).toBe('Character 1');
+ expect(rows()[0].querySelector('.reference-card-summary')?.textContent).toBe('Subject 1');
  expect(rows()[1].querySelector('.reference-card-summary')?.textContent).toBe('Style');
  fireEvent.click(rows()[1].querySelector('.reference-icon-earlier')!);
  expect(rows()[0].querySelector('.reference-card-summary')?.textContent).toBe('Style');
  fireEvent.click(rows()[0].querySelector('.reference-icon-remove')!);
- expect(rows()).toHaveLength(1);expect(rows()[0].querySelector('.reference-card-summary')?.textContent).toBe('Character 1');
+ expect(rows()).toHaveLength(1);expect(rows()[0].querySelector('.reference-card-summary')?.textContent).toBe('Subject 1');
  assignRole('same.png','reference');closeRoles();
  fireEvent.click(screen.getByRole('button',{name:'Run'}));
  await waitFor(()=>expect(runWorkbenchJob).toHaveBeenCalledTimes(1));
@@ -1381,6 +1381,23 @@ test('beginner model selection keeps the prompt and changes the actual Studio mo
  expect(runWorkbenchJob).not.toHaveBeenCalled();
 });
 
+test('beginner model use applies the files assigned to that model and restores automatic picks for the next model',async()=>{
+ const krea=(n:string)=>({name:n+'.safetensors',category:'diffusion_models',path:'/m/diffusion_models/'+n,size:1,info:null,family:'krea-2'});
+ const encoder={name:'my_custom_encoder.safetensors',category:'text_encoders',path:'/m/text_encoders/my_custom_encoder.safetensors',size:1,info:null};
+ vi.mocked(scanModels).mockResolvedValue([krea('a'),krea('b'),encoder]);
+ vi.mocked(checkRecipePrerequisites).mockResolvedValue(evidence);
+ localStorage.setItem('deas.pref.models.assignments',JSON.stringify({'/m/diffusion_models/a':{textEncoders:encoder.name}}));
+ render(<I18nProvider><Workbench endpoint={evidence.baseUrl} roots={{models:'/m'}} beginner beginnerPage="models"/></I18nProvider>);
+ await waitFor(()=>expect(screen.getAllByRole('button',{name:/Use this model/})).toHaveLength(2));
+ fireEvent.click(screen.getAllByRole('button',{name:/Use this model/})[0]);
+ await waitFor(()=>expect(captureStudioSettings()['studio.run.textEncoder']).toBe(encoder.name));
+ expect(captureStudioSettings()['studio.run.componentOverrides']).toMatchObject({textEncoders:true});
+ fireEvent.click(screen.getAllByRole('button',{name:/Use this model/})[1]);
+ await waitFor(()=>expect(captureStudioSettings()['studio.run.checkpoint']).toBe('b.safetensors'));
+ expect(captureStudioSettings()['studio.run.textEncoder']).toBe('');
+ expect(runWorkbenchJob).not.toHaveBeenCalled();
+});
+
 test('beginner LoRAs use known matching families, native strengths and Ctrl+Enter without overwriting Advanced',async()=>{
  const advanced=[{name:'advanced-only.safetensors',strength:0.4}];localStorage.setItem('deas.pref.studio.run.loras',JSON.stringify(advanced));
  vi.mocked(scanModels).mockResolvedValue([
@@ -1710,6 +1727,17 @@ test.each(['image','video','audio'] as const)('secondary preview actions stay in
  fireEvent.contextMenu(await screen.findByRole('button',{name:filename}));
  expect(screen.getByRole('menuitem',{name:'Export without metadata…'})).toBeTruthy();
  if(media!=='audio')expect(screen.getByRole('menuitem',{name:'Open in Media Analysis'})).toBeTruthy();
+ // Send to TVE: videos only, the same entry in the tile menu and in the preview's More.
+ const sent:unknown[]=[];const listen=(e:Event)=>sent.push((e as CustomEvent).detail);window.addEventListener('deas:send-to-tve',listen);
+ try{
+  const menuSend=screen.queryByRole('menuitem',{name:'Send to TVE'});
+  const toolbarSend=within(toolbar as HTMLElement).queryByText('Send to TVE');
+  if(media==='video'){
+   expect(toolbarSend!.closest('.wb-more-menu')).not.toBeNull();
+   fireEvent.click(menuSend!);
+   expect(sent).toEqual([expect.objectContaining({media:'video',path:'/out/'+filename})]);
+  }else{expect(menuSend).toBeNull();expect(toolbarSend).toBeNull();}
+ }finally{window.removeEventListener('deas:send-to-tve',listen);}
  expect(runWorkbenchJob).not.toHaveBeenCalled();expect(autoRefine).not.toHaveBeenCalled();
 });
 
@@ -1772,18 +1800,18 @@ test('Post-Processing category cards show ordered status/counts, guard incompati
   {category:'vae',name:'minimax_h3_video_vae_fp16.safetensors',path:'/m/vae',size:1,info:null},
   {category:'vae',name:'minimax_h3_audio_vae_fp32.safetensors',path:'/m/avae',size:1,info:null},
  ]);
- vi.mocked(checkRecipePrerequisites).mockResolvedValue({...videoEvidence,allowlist:{...videoEvidence.allowlist,nodes:[...videoEvidence.allowlist.nodes,'DaSiWaTiledDiffusion','DEAS_VideoPostprocessGate','DaSiWaH3DeropePrepare','DaSiWaH3DeropeRecover','DaSiWaH3TiledUpscale'],deropeKeepBackground:true}});
+ vi.mocked(checkRecipePrerequisites).mockResolvedValue({...videoEvidence,allowlist:{...videoEvidence.allowlist,nodes:[...videoEvidence.allowlist.nodes,'DaSiWa_RTX_UpscalerRefiner','DaSiWaTiledDiffusion','DEAS_VideoPostprocessGate','DaSiWaH3DeropePrepare','DaSiWaH3DeropeRecover','DaSiWaH3TiledUpscale'],deropeKeepBackground:true}});
  const onOpenVideoPost=vi.fn();
  render(<I18nProvider><Workbench endpoint={evidence.baseUrl} roots={{models:'/m'}} onOpenVideoPost={onOpenVideoPost}/></I18nProvider>);
  await waitFor(()=>expect(document.querySelector('[data-model-picker]')?.textContent).toContain('a.safetensors'));
  dock('Post-Processing');
  const cards=()=>Array.from(document.querySelectorAll<HTMLButtonElement>('[data-post-card]'));
- expect(cards().map(c=>c.dataset.postCard)).toEqual(['audio','latent','regenerate','face-analysis','sam','refine','model','derope','tve-rtx','tve-loop','tve-relay','tve-frame']);
+ expect(cards().map(c=>c.dataset.postCard)).toEqual(['audio','latent','stream','regenerate','face-analysis','sam','refine','model','derope','tve-rtx','tve-loop','tve-relay','tve-frame']);
  // Every TVE stage card carries the mini TVE tag; no other card does.
  expect(cards().filter(c=>c.querySelector('[data-post-card-tve]')).map(c=>c.dataset.postCard)).toEqual(['tve-rtx','tve-loop','tve-relay','tve-frame']);
  expect(document.querySelector('[data-post-card="tve-relay"] [data-post-card-tve]')?.textContent).toBe('TVE');
  // Audio/video categories stay unavailable on image pipelines, with 0 active functions.
- for(const id of ['audio','latent','regenerate','face-analysis','derope','tve-rtx','tve-loop','tve-relay','tve-frame']){
+ for(const id of ['audio','latent','stream','regenerate','face-analysis','derope','tve-loop','tve-relay','tve-frame']){
   const card=document.querySelector<HTMLButtonElement>(`[data-post-card="${id}"]`)!;
   expect(card.dataset.postState).toBe('unavailable');
   expect(card.dataset.postCount).toBe('0');
@@ -1791,7 +1819,15 @@ test('Post-Processing category cards show ordered status/counts, guard incompati
   fireEvent.click(card);
   expect(card.getAttribute('aria-expanded')).toBe('false');
  }
- expect(document.querySelector('[data-dock-tab="post"] .wb-dock-badge')).toBeNull();
+ // The RTX card rides EVERY image pipeline now (2026-12-13 family-wide ruling): available, and the
+ // remembered denoise pref already lights it on this sdxl run. The fixture's pack carries the refiner
+ // node: W5 gates the image count on that node fact (a pack without it sends no rtxPost on the
+ // pressed Run, so the count excludes it), and the composed state below needs the node to stay honest.
+ const rtxCard=document.querySelector<HTMLButtonElement>('[data-post-card="tve-rtx"]')!;
+ expect(rtxCard.dataset.postState).toBe('active');
+ expect(rtxCard.dataset.postCount).toBe('1');
+ expect(rtxCard.disabled).toBe(false);
+ expect(document.querySelector('[data-dock-tab="post"] .wb-dock-badge')?.textContent).toBe('1');
  const before=captureStudioSettings();
  const refineCard=document.querySelector<HTMLButtonElement>('[data-post-card="refine"]')!;
  fireEvent.click(refineCard);
@@ -1808,7 +1844,10 @@ test('Post-Processing category cards show ordered status/counts, guard incompati
  fireEvent.click(screen.getByRole('checkbox',{name:'Tiled refine (DaSiWa Tiled Diffusion)'}));
  expect(refineCard.dataset.postState).toBe('active');
  expect(refineCard.dataset.postCount).toBe('2');
- expect(document.querySelector('[data-dock-tab="post"] .wb-dock-badge')?.textContent).toBe('2');
+ expect(document.querySelector('[data-dock-tab="post"] .wb-dock-badge')?.textContent).toBe('3');
+ // W1: the composed state stays on the cards - the refusal is at the ROW, not the control: a composed
+ // Run sends the leg WITHOUT `rtxPost` (the engine refuses the pair by name; pinned in
+ // Workbench.rtxStill.test.tsx), while the badge keeps counting the toggles each card owns.
  fireEvent.click(screen.getByRole('button',{name:'Close'}));
  expect(document.activeElement).toBe(refineCard);
  // Pipeline-incompatible categories cannot open or navigate to another workspace.
@@ -1852,6 +1891,23 @@ test('Post-Processing category cards show ordered status/counts, guard incompati
  expect(document.querySelector<HTMLButtonElement>('[data-post-card="audio"]')!.disabled).toBe(false);
  expect(screen.queryByRole('dialog')).toBeNull();
  expect(document.querySelector('[data-dock-tab="post"] .wb-dock-badge')?.textContent).toBe('8');
+ expect(runWorkbenchJob).not.toHaveBeenCalled();
+});
+
+test('the music pipeline gives every TVE card its reason sentence - the RTX card is no longer silent (D15)',async()=>{
+ await mountMusic('Music (Text to Music)');
+ dock('Post-Processing');
+ // A music pipeline carries no RTX stage: the card stays unavailable, but it must NAME the reason
+ // instead of rendering an empty tooltip - the same sentence the panel's own fallback shows.
+ const card=document.querySelector<HTMLButtonElement>('[data-post-card="tve-rtx"]')!;
+ expect(card.dataset.postState).toBe('unavailable');
+ expect(card.disabled).toBe(true);
+ expect(card.title).toBe('Video generation pipelines only.');
+ for(const id of ['tve-loop','tve-relay','tve-frame'] as const){
+  const other=document.querySelector<HTMLButtonElement>(`[data-post-card="${id}"]`)!;
+  expect(other.disabled).toBe(true);
+  expect(other.title).toBe('Video generation pipelines only.');
+ }
  expect(runWorkbenchJob).not.toHaveBeenCalled();
 });
 

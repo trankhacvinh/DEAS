@@ -98,7 +98,49 @@ impl Pack {
             .map(|o| o.defaults.image_reference_roles.0)
             .unwrap_or_default();
         pack.add_deas_models(&path.with_file_name("deas-models.json"))?;
+        pack.apply_h3_guide_override(&path.with_file_name("h3-guide.md"));
         Ok(pack)
+    }
+
+    /// Licence-proof H3 guide (Chat's `read_guide`), in precedence order: an
+    /// `h3-guide.md` the user placed beside `forge-pack.json` (the same directory
+    /// as `DEAS_FORGE_DATA` / `<environment>/forge-data`; DEAS never downloads
+    /// it — the user obtains MiniMax's guide under its own licence) replaces the
+    /// shipped guide; else, when the pack only carries PromptForge's reduced note,
+    /// the bundled DEAS-authored generic guide takes over, so H3 needs no licensed
+    /// text. MiniMax's own documents are never shipped (see the
+    /// `bundled_forge_data_carries_no_minimax_guide_text` test). Missing,
+    /// oversized (> 1 MiB), non-UTF-8 or blank files leave the previous guide
+    /// untouched.
+    fn apply_h3_guide_override(&mut self, path: &Path) {
+        if let Ok(bytes) = std::fs::read(path) {
+            if bytes.len() <= 1024 * 1024 {
+                if let Ok(text) = String::from_utf8(bytes) {
+                    if !text.trim().is_empty() {
+                        if let Some(guide) = self.shared.video_guides.get_mut("h3") {
+                            guide.system = text;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        let reduced = self
+            .shared
+            .video_guides
+            .get("h3")
+            .is_some_and(|g| g.system.starts_with("# Note on reference material"));
+        if reduced {
+            if let Some(bytes) = super::data::bundled("h3-generic-guide.md") {
+                if let Ok(text) = std::str::from_utf8(bytes) {
+                    if !text.trim().is_empty() {
+                        if let Some(guide) = self.shared.video_guides.get_mut("h3") {
+                            guide.system = text.to_owned();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// DEAS-owned writers (`deas-models.json`) for models the upstream pack lacks: each
@@ -278,4 +320,194 @@ pub fn segment_tail(pack: &Pack, model: &PackModel, labels: &[String]) -> String
         }
     }
     parts.join(SEPARATOR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_pack(dir: &Path) {
+        let pack = serde_json::json!({
+            "source": {"project": "PromptForge", "commit": "test"},
+            "config": {}, "defaults": {},
+            "shared": {"video_guides": {"h3": {"label": "MiniMax H3", "system": "REDUCED"}}},
+            "models": {}
+        });
+        std::fs::write(
+            dir.join("forge-pack.json"),
+            serde_json::to_vec(&pack).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn h3_guide_override_replaces_only_with_a_supplied_file() {
+        let dir = std::env::temp_dir().join(format!("deas-pack-h3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        minimal_pack(&dir);
+        assert_eq!(
+            Pack::load(&dir.join("forge-pack.json"))
+                .unwrap()
+                .shared
+                .video_guides["h3"]
+                .system,
+            "REDUCED"
+        );
+        std::fs::write(dir.join("h3-guide.md"), "FULL OFFICIAL GUIDE").unwrap();
+        assert_eq!(
+            Pack::load(&dir.join("forge-pack.json"))
+                .unwrap()
+                .shared
+                .video_guides["h3"]
+                .system,
+            "FULL OFFICIAL GUIDE"
+        );
+        std::fs::write(dir.join("h3-guide.md"), "  \n").unwrap();
+        assert_eq!(
+            Pack::load(&dir.join("forge-pack.json"))
+                .unwrap()
+                .shared
+                .video_guides["h3"]
+                .system,
+            "REDUCED"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reduced_h3_note_falls_back_to_the_bundled_generic_guide() {
+        let dir = std::env::temp_dir().join(format!("deas-pack-h3-generic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        minimal_pack(&dir);
+        // A pack carrying only PromptForge's reduced note gets the DEAS generic guide.
+        let raw = std::fs::read_to_string(dir.join("forge-pack.json")).unwrap();
+        std::fs::write(
+            dir.join("forge-pack.json"),
+            raw.replace("REDUCED", "# Note on reference material\\n\\nreduced"),
+        )
+        .unwrap();
+        let guide = Pack::load(&dir.join("forge-pack.json"))
+            .unwrap()
+            .shared
+            .video_guides["h3"]
+            .system
+            .clone();
+        assert!(
+            guide.starts_with("# MiniMax H3 — DEAS generic guide"),
+            "{guide}"
+        );
+        assert!(guide.contains("integrated_multimodal_description"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A directory that does not exist: every forge-data name falls back to the bundle.
+    fn bundle_only() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "deas-pack-bundle-only-{}-missing",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn bundled_pack_serves_the_deas_generic_h3_guide() {
+        // Fails when a PromptForge re-export changes the reduced note's header: then
+        // decide again what Chat's H3 guide is, instead of silently serving the note.
+        let dir = bundle_only();
+        assert!(!dir.exists());
+        let pack = Pack::load(&dir.join("forge-pack.json")).unwrap();
+        let guide = &pack.shared.video_guides["h3"].system;
+        assert_eq!(
+            guide.as_bytes(),
+            super::super::data::bundled("h3-generic-guide.md").unwrap()
+        );
+        assert!(guide.starts_with("# MiniMax H3 — DEAS generic guide"));
+    }
+
+    /// The node pack's fingerprint scheme (`tools/h3_vendor_fingerprints.py` in
+    /// ComfyUI-DaSiWa-Nodes): lower-cased `[a-z0-9_]+` tokens, 12-token windows,
+    /// first 16 hex digits of SHA-256 over the space-joined window.
+    fn windows(text: &str) -> Vec<String> {
+        use sha2::{Digest, Sha256};
+        let lower = text.to_lowercase();
+        let tokens: Vec<&str> = lower
+            .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+            .filter(|t| !t.is_empty())
+            .collect();
+        tokens
+            .windows(12)
+            .map(|w| {
+                let digest = Sha256::digest(w.join(" ").as_bytes());
+                digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+            })
+            .collect()
+    }
+
+    fn strings(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+            Value::Object(o) => o.values().for_each(|x| strings(x, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn fingerprint_windows_match_the_node_pack_tool() {
+        // Same vector as the Python tool: guards the cross-language scheme.
+        let w = windows("The quick brown fox jumps over the lazy dog, while the camera tracks it.");
+        assert_eq!(w[0], "08c327c12adc9e1e");
+        assert_eq!(w.len(), 3);
+    }
+
+    #[test]
+    fn bundled_forge_data_carries_no_minimax_guide_text() {
+        // MiniMax's H3 prompt guides are MiniMax H3 Documentation under the MiniMax H3
+        // Community License: one-way fingerprints of their 12-word windows (no guide
+        // text) catch a re-export or a paste in any shipped Forge text.
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/h3_vendor_fingerprints.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture["window"], 12);
+        let hashes: std::collections::HashSet<&str> = fixture["hashes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(hashes.len() > 1000);
+        let dir = bundle_only();
+        let mut texts = Vec::new();
+        for name in [
+            "forge-pack.json",
+            "deas-models.json",
+            "character_series.json",
+        ] {
+            let bytes = super::super::data::read(&dir.join(name)).unwrap();
+            strings(&serde_json::from_slice(&bytes).unwrap(), &mut texts);
+        }
+        for name in ["h3-generic-guide.md", "analysis-describe.md"] {
+            let bytes = super::super::data::read(&dir.join(name)).unwrap();
+            texts.push(String::from_utf8(bytes).unwrap());
+        }
+        for text in &texts {
+            for marker in [
+                "Verbatim from h3-",
+                "h3-base-official.md",
+                "h3-reference-official.md",
+                "sliced verbatim from MiniMax",
+            ] {
+                assert!(
+                    !text.contains(marker),
+                    "vendor marker {marker:?} in bundled Forge data"
+                );
+            }
+            let hits = windows(text)
+                .into_iter()
+                .filter(|h| hashes.contains(h.as_str()))
+                .count();
+            let head: String = text.chars().take(200).collect();
+            assert_eq!(hits, 0, "MiniMax guide text in bundled Forge data: {head}");
+        }
+    }
 }

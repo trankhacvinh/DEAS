@@ -110,7 +110,9 @@ test('TVE mounts only on first visit, preserves source/output and image Post dra
    if(command==='native_recipe_prerequisites')return {baseUrl:'http://127.0.0.1:7801/',recipeId:'checkpoint-text-to-image-diagnostic',version:1,allowlist:{nodes:[],checkpoints:[],loras:[],images:[],samplers:[],schedulers:[]},missingNodes:[],generationReady:false};
    return null; // App-level IPC on the desktop flag (update check, repo stars) is not TVE work.
   });
-  for(const id of ['tve-rtx','tve-loop','tve-relay','tve-frame'])expect(document.querySelector<HTMLButtonElement>(`[data-post-card="${id}"]`)!.disabled).toBe(true);
+  for(const id of ['tve-loop','tve-relay','tve-frame'])expect(document.querySelector<HTMLButtonElement>(`[data-post-card="${id}"]`)!.disabled).toBe(true);
+  // The RTX stage card is available on every image pipeline since the 2026-12-13 family-wide ruling.
+  expect(document.querySelector<HTMLButtonElement>('[data-post-card="tve-rtx"]')!.disabled).toBe(false);
   fireEvent.click(screen.getByRole('tab',{name:'TVE'}));
   expect(vi.mocked(invoke).mock.calls.map(c=>String(c[0])).filter(c=>c.startsWith('native_video_post')||c.startsWith('native_workbench')||c==='native_recipe_prerequisites')).toEqual([]);
   expect(inspectBackend).not.toHaveBeenCalled();
@@ -239,7 +241,7 @@ test.each([false,true])("successful native install reveals studio without an ext
   expect(screen.getByLabelText('Shot direction')).toBeTruthy();
   expect(inspectBackend).not.toHaveBeenCalled();
   expect(screen.queryByRole('button',{name:/generate/i})).toBeNull();
-  expect(vi.mocked(invoke).mock.calls.map(([command])=>command).filter(c=>!['native_theme_packs','native_window_read','native_spellcheck_status','native_auth_status','native_repo_stars','native_update_check','native_models_scan','native_media_list','native_audio_enhance_capabilities','native_backend_gpus'].includes(c))).toEqual(['native_install_defaults','native_install_plan','native_install_start','native_wildcard_library','native_workbench_current']); // read-only session recovery is explicit; the GPU selector's read-only enumeration is asserted in OwnedBackendPanel.test; media/model listings of the installed root are timing-dependent and asserted in their own suites
+  expect(vi.mocked(invoke).mock.calls.map(([command])=>command).filter(c=>!['native_theme_packs','native_window_read','native_spellcheck_status','native_auth_status','native_repo_stars','native_update_check','native_models_scan','native_media_list','native_audio_enhance_capabilities','native_backend_gpus','native_installed_app_version'].includes(c))).toEqual(['native_install_defaults','native_install_plan','native_install_start','native_wildcard_library','native_workbench_current']); // read-only session recovery is explicit; the GPU selector's read-only enumeration is asserted in OwnedBackendPanel.test; media/model listings of the installed root are timing-dependent and asserted in their own suites
 });
 
 test("existing setup handoff reveals Engine and prefills its endpoint without inspection", () => {

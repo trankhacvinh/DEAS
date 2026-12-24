@@ -14,7 +14,9 @@ export interface VideoPostInspection {
   audioStreams: number;
   subtitleStreams: number;
   blockers: string[];
-  /** The blockers that matter for joining clips (untagged colour and an unreported field order are tolerated there). */
+  /** Shown beside the blockers but never blocking (an unreported field order on progressive containers). */
+  notes?: string[];
+  /** What keeps a clip out of a join: usually a subset of `blockers`, plus tagged-but-not-BT.709 colour (a note for post-processing, a refusal for the join) unless it is the node pack's BT.601-matrix tagging. */
   joinBlockers?: string[];
   timingVerified: false;
   processingReady: false;
@@ -39,7 +41,8 @@ function validateInspection(value: VideoPostInspection | null): VideoPostInspect
     || ![value.fpsNumerator, value.fpsDenominator, value.audioStreams, value.subtitleStreams].every(n => Number.isSafeInteger(n) && n >= 0)
     || !(value.durationSeconds === null || (Number.isFinite(value.durationSeconds) && value.durationSeconds >= 0))
     || !Array.isArray(value.blockers) || !value.blockers.every(code => typeof code === 'string')
-    || !(value.joinBlockers === undefined || (Array.isArray(value.joinBlockers) && value.joinBlockers.every(code => typeof code === 'string' && value.blockers.includes(code))))
+    || !(value.notes === undefined || (Array.isArray(value.notes) && value.notes.every(code => typeof code === 'string')))
+    || !(value.joinBlockers === undefined || (Array.isArray(value.joinBlockers) && value.joinBlockers.every(code => typeof code === 'string')))
     || value.timingVerified !== false || value.processingReady !== false) {
     throw new Error('Invalid native video inspection');
   }

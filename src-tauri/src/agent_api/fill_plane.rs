@@ -135,6 +135,22 @@ pub(crate) const REFMOD_RECIPE_ID: &str = "refmod-export";
 /// An OMITTED family means this family (the creation door requires none).
 pub(crate) const REFMOD_FAMILY: &str = "minimax-h3";
 
+/// Recipe identity of a DRAINABLE dial-creation row (owner ruling 2026-12-10
+/// 21:55: "dial creates MUST go through the queue -> generate API call method").
+/// A PLANE-side routing word only: the stock maker node takes no `recipeId`, so
+/// this word selects the spool/cycle arm and never reaches the request. The
+/// queue door validates the row with the ONE stock validator and mints it
+/// through `spool::Spool::append_dial_make_row`; the drain's dialmake arm posts
+/// the compiled maker graph INSIDE the cycle — never at queue time, never
+/// outside one (the H3 text encoder's load killed this box's engine once).
+pub(crate) const DIALMAKE_RECIPE_ID: &str = "dial-make";
+
+/// The one family the mode-`dialmake` row runs: the H3-only ruling, the same
+/// word and shape as [`REFMOD_FAMILY`] (the maker rides the H3 stack's diffusion
+/// models and text encoder; no other family has the arm). An OMITTED family
+/// means this family (the creation door requires none).
+pub(crate) const DIALMAKE_FAMILY: &str = REFMOD_FAMILY;
+
 /// The closed request map `jobs_refmod::compile` accepts — its `known` array,
 /// verbatim (a law-named test pins the two homes; the same seven the creation
 /// door validates via `results::REFMOD_FIELDS`). The ONLY keys a refmod row's
@@ -188,6 +204,11 @@ static MUSIC_PASSTHROUGH_KEYS: [&str; 3] = ["abc", "sourceAudio", "audioEncoder"
 /// arm ([`is_ace_music_family`]), and the two arms share only the recipe identity.
 const MUSIC_YUE2_FAMILY: &str = "yue2";
 
+/// The ACE Music Flash family (M-03): the official ComfyUI core nodes' whole-song
+/// text-to-music family — its stock compile arm is `jobs_music_flash::compile`, and
+/// the door mirrors that dispatch as the music recipe's third arm.
+pub(crate) const MUSIC_FLASH_FAMILY: &str = "ace-music-flash";
+
 /// True for the ACE-Step music families: the rows whose stock compile arm is
 /// `jobs_music_ace::compile` — read as data, a `builtin.json` `music` profile. The
 /// family words are the sheet ids verbatim (`ace-step-1-0`, the six
@@ -220,6 +241,45 @@ pub(crate) const MUSIC_ACE_REQUIRED_FIELDS: [&str; 16] = [
     "outputPrefix",
     "ace",
 ];
+
+/// The ACE Music Flash stock `Intent`'s own 11 flat-intent fields (jobs_music_flash.rs,
+/// `deny_unknown_fields`, camelCase): the recipe identity, the stock t2m mode word,
+/// the two text keys, the seed, the grid duration, the ABC bool and the two slots.
+/// The sampling constants (ab3, 15 steps, CFG 1, simple, denoise 1) are compiler
+/// homes, not intent fields — and unlike the ACE struct the flash struct counts no
+/// `planning` word, no `ace` block and no optional field at all.
+pub(crate) const MUSIC_FLASH_REQUIRED_FIELDS: [&str; 11] = [
+    "recipeId",
+    "version",
+    "family",
+    "mode",
+    "style",
+    "lyrics",
+    "seed",
+    "maxDuration",
+    "abc",
+    "checkpoint",
+    "outputPrefix",
+];
+
+/// The flash door's stock-home floors — exactly what the Studio sends for a bare run
+/// (`defaultAceMusicFlash` in src/lib/musicIntent.ts: duration 60, ABC on — the
+/// official template's default route): the duration seed sits on the family's 0.04 s
+/// grid (60 / 0.04 = 1500 frames), so the stock gate admits it untouched.
+const MUSIC_FLASH_DURATION_SEED: f64 = 60.0;
+const MUSIC_FLASH_ABC_DEFAULT: bool = true;
+
+/// The stock gate's bounds and step (jobs_music_flash::validate): 0.08–600 s on the
+/// node's 0.04 s frame grid — ComfyUI validation rounds off-grid values silently and
+/// DEAS refuses them, at the door and in the compiler alike (M-03 law).
+const MUSIC_FLASH_MIN_DURATION: f64 = 0.08;
+const MUSIC_FLASH_MAX_DURATION: f64 = 600.0;
+const MUSIC_FLASH_DURATION_STEP: f64 = 0.04;
+
+/// The core's formatted-prompt truncation budget (comfy/text_encoders/ace_music_flash.py,
+/// mirrored by jobs_music_flash::prompt_length — shared with this door): DEAS refuses
+/// the over-length prompt at the fill plane instead of letting the core truncate.
+const MUSIC_FLASH_PROMPT_CHARS: usize = 4096;
 
 /// `src/lib/aceStepData.json` embedded once — the same data-only plugin the stock
 /// `jobs_music_ace::settings` gate reads for its bounds and vocabularies. One home:
@@ -388,7 +448,7 @@ pub(crate) const REQUIRED_FIELDS: [&str; 13] = [
 ];
 
 /// compile's optional intent keys that this plane passes through for compile to validate.
-static PASSTHROUGH_KEYS: [&str; 19] = [
+static PASSTHROUGH_KEYS: [&str; 21] = [
     "inputImage",
     "inputMask",
     "maskBlur",
@@ -407,7 +467,9 @@ static PASSTHROUGH_KEYS: [&str; 19] = [
     "skipLayers",
     "latentUpscale",
     "wildcard",
+    "rtxPost",
     "componentOverrides",
+    "regions",
 ];
 
 /// Resolver-owned slots: left open here, named by [`IntentPlan::missing_slots`].
@@ -432,6 +494,12 @@ enum KeyLaw {
     /// required `ace{}` block in place of `generation`, and the 1.5 split triple as
     /// the struct's one optional field — a resolver slot, not a passthrough.
     MusicAce,
+    /// The ACE Music Flash half of the music recipe (M-03): the stock Intent's own
+    /// 11 fields — no `planning` word, no `ace` block, no sampling keys and no
+    /// optional field at all; `abc` is the bool toggle, not a block, and the family
+    /// is the official all-in-one checkpoint (a stray `diffusion` slot stays
+    /// unemitted, exactly as in the YuE2 arm).
+    MusicFlash,
 }
 
 /// Where a mode's job runs in the stock compiler.
@@ -453,6 +521,13 @@ enum ModeTarget {
     /// The fill plane validates the closed request grammar and returns the export
     /// map; no render ladder, no slots, no dials, no recipe key law.
     RefmodExport,
+    /// The dial-creation row (owner ruling 2026-12-10 21:55): NOT a stock compile
+    /// arm — the row's submission is the `MAIDialMake` maker graph posted to the
+    /// owned backend DURING the cycle drain, because the maker's text-encoder load
+    /// must never run outside a VRAM cycle. The fill plane validates the closed
+    /// request grammar with the ONE stock validator and returns the request map;
+    /// no render ladder, no slots, no dials, no recipe key law.
+    DialMakeExport,
     /// In the closed mode vocabulary, no leg built yet: the plane refuses with
     /// `modeUnsupported` and names the leg that will build it.
     Deferred { leg: &'static str },
@@ -488,10 +563,10 @@ struct ModeSpec {
 /// 13-word mode vocabulary [`defaults::MODES`] excludes them BY RULING. The door
 /// therefore refuses a `sam3` mode word one wall earlier than the `Deferred` row
 /// class: `bodyInvalid` naming the closed vocabulary (pinned by
-/// `the_sam3_mode_words_are_design_excluded_and_name_the_closed_13`), a different
+/// `the_sam3_mode_words_are_design_excluded_and_name_the_closed_vocabulary`), a different
 /// class from the `modeUnsupported` refusals below — those words are IN the
 /// vocabulary and await a leg; these words are not in the vocabulary at all.
-static MODE_SPECS: [ModeSpec; 13] = [
+static MODE_SPECS: [ModeSpec; 14] = [
     ModeSpec {
         mode: "t2i",
         target: ModeTarget::Image,
@@ -546,6 +621,14 @@ static MODE_SPECS: [ModeSpec; 13] = [
         pipelines: &["i2i"],
         requires: &["inputImage", "denoise", "inputMask"],
         // compile: an `inputMask` is "an uploaded mask for an UNRESIZED inputImage".
+        // PR13 stage 3 (owner direction 2026-12-15): `regions` is ADMITTED here. The
+        // inpaint leg and the regions chain are ORTHOGONAL in the compile — the noise-mask
+        // chain (W/X/Y) preserves the unmasked source while the regions chain re-homes only
+        // the positive/model links — so ONE inpaint row preserves the rest of the image and
+        // pushes multiple regional prompts into the edited sections at once (the
+        // single-render inpaint×regional combination, Invoke's model). The compiler already
+        // composes them; pinned by
+        // `regions_compose_with_the_inpaint_legs_after_the_input_image_arm`.
         forbids: &["inputResize", "upscaleModel", "refine", "latentUpscale"],
         floors: &[],
     },
@@ -571,12 +654,17 @@ static MODE_SPECS: [ModeSpec; 13] = [
         // top-level `upscaleModel` (compile demands `inputResize` beside it).
         pipelines: &["i2i"],
         requires: &["inputImage", "denoise", "inputResize", "upscaleModel"],
+        // PR13 stage 1 (N9, orchestrator ruling): `regions` is refused HERE too — at the
+        // upscale mode's denoise-0 floor a region conditioning can never be visible, so the
+        // key would be a silent no-op on this mode; the same forbids-before-unknown-key wall
+        // answers `modeUnsupported` naming it (the inpaint row's refusal above is the idiom).
         forbids: &[
             "refine",
             "inputMask",
             "maskBlur",
             "inpaintCrop",
             "latentUpscale",
+            "regions",
         ],
         floors: &[("denoise", 0.0)],
     },
@@ -659,6 +747,20 @@ static MODE_SPECS: [ModeSpec; 13] = [
         forbids: &[],
         floors: &[],
     },
+    // OWNER RULING 2026-12-10 21:55: `dialmake` is the dial-creation ROW —
+    // a drainable `MAIDialMake` submission, not a render mode. No pipeline gate
+    // (the maker is not a Workbench recipe), no ladder requires/forbids/floors —
+    // the grammar walls are the stock validator (`fill_dialmake`) and the family
+    // law is the H3-only ruling (`DIALMAKE_FAMILY`), both one-home: exactly the
+    // `refmod` row's shape.
+    ModeSpec {
+        mode: "dialmake",
+        target: ModeTarget::DialMakeExport,
+        pipelines: &[],
+        requires: &[],
+        forbids: &[],
+        floors: &[],
+    },
 ];
 
 /// The mode table's pipeline gate as data (LEG M13): the `pipelines` words one
@@ -678,8 +780,8 @@ pub(crate) fn mode_pipeline_gate(mode: &str) -> Option<&'static [&'static str]> 
 /// runtime). Extras refuse; ladder-supplied dials are dropped and recorded.
 static FAMILY_KEY_REFUSALS: [(&str, &[&str], &str); 1] = [(
     "moss-image",
-    &["refine", "upscaleModel", "sigmas", "inputLayers", "options"],
-    "unverified on MOSS-Image stock-side (plain t2i, VAE i2i, masked inpaint and LoRAs only)",
+    &["sigmas", "inputLayers", "options"],
+    "unverified on MOSS-Image stock-side (plain t2i, VAE i2i, masked inpaint, LoRAs and the refine/upscale post pass only)",
 )];
 
 /// A filled intent plan: the ladder output, the validated request-side keys and the
@@ -688,8 +790,10 @@ static FAMILY_KEY_REFUSALS: [(&str, &[&str], &str); 1] = [(
 pub(crate) struct IntentPlan {
     family: String,
     mode: &'static str,
-    /// The §6 ladder output (dial fields + floors) in preview order, adjusted only by
-    /// mode floors (added) and mode laws (cleared to `none`, recorded in `dropped`).
+    /// The §6 ladder output (dial fields + floors) in preview order, adjusted by mode
+    /// floors (added), mode laws (cleared to `none`, recorded in `dropped`) and the
+    /// receipt echo of the row-owned content key `inputMask` (appended when the row
+    /// carries it — PR12 F1).
     fields: Vec<ResolvedField>,
     seed: Value,
     seed_mode: String,
@@ -846,6 +950,7 @@ impl IntentPlan {
             KeyLaw::Video => &VIDEO_REQUIRED_FIELDS,
             KeyLaw::Music => &MUSIC_REQUIRED_FIELDS,
             KeyLaw::MusicAce => &MUSIC_ACE_REQUIRED_FIELDS,
+            KeyLaw::MusicFlash => &MUSIC_FLASH_REQUIRED_FIELDS,
         };
         for &field in required {
             let value = match field {
@@ -914,7 +1019,9 @@ impl IntentPlan {
             // The YuE2 arm's `outputPrefix` is a required field, already resolved
             // above; the struct counts no other optional key of its own. A stray
             // `diffusion` slot stays unemitted — the stock struct would refuse it.
-            KeyLaw::Music => {}
+            // The flash struct is the same story (M-03): the all-in-one checkpoint
+            // recipe counts no component field, so its stray slot stays unemitted.
+            KeyLaw::Music | KeyLaw::MusicFlash => {}
             KeyLaw::MusicAce => {
                 // The stock ACE struct's one optional field: the 1.5 split triple,
                 // a required slot by the loader law (the fill arm refused the 1.0
@@ -930,7 +1037,7 @@ impl IntentPlan {
         let ladder_optionals: &[&str] = match self.key_law {
             KeyLaw::Image => &["denoise", "imageFormat", "imageCompression", "options"],
             KeyLaw::Video => &["options"],
-            KeyLaw::Music | KeyLaw::MusicAce => &[],
+            KeyLaw::Music | KeyLaw::MusicAce | KeyLaw::MusicFlash => &[],
         };
         for name in ladder_optionals {
             if let Some(value) = self.dial(name) {
@@ -1127,6 +1234,11 @@ pub(crate) enum FillOutcome {
     /// The validated RefMod export request (the closed seven keys, `media` and
     /// `refmods` built door-side).
     Export(Value),
+    /// The validated dial-make request (the closed `DIAL_MAKE_KEYS` grammar the
+    /// stock validator holds, owner ruling 2026-12-10 21:55). Same routing law as
+    /// [`FillOutcome::Export`]: the mode table's `target` — not the caller's
+    /// memory — decides which arm ran.
+    DialMake(Value),
 }
 
 impl FillOutcome {
@@ -1135,9 +1247,7 @@ impl FillOutcome {
     pub(crate) fn plan(self) -> IntentPlan {
         match self {
             FillOutcome::Plan(plan) => plan,
-            FillOutcome::Export(export) => {
-                panic!("a render arm never returns an export map: {export}")
-            }
+            other => panic!("a render arm never returns an export map: {other:?}"),
         }
     }
 
@@ -1145,7 +1255,15 @@ impl FillOutcome {
     pub(crate) fn expect_export(self) -> Value {
         match self {
             FillOutcome::Export(export) => export,
-            FillOutcome::Plan(_) => panic!("the export arm never fills a render plan"),
+            other => panic!("the export arm never fills a render plan: {other:?}"),
+        }
+    }
+
+    /// The dial-make request map, asserting the arm was `DialMakeExport`.
+    pub(crate) fn expect_dial_make(self) -> Value {
+        match self {
+            FillOutcome::DialMake(request) => request,
+            other => panic!("the dial-make arm never fills anything else: {other:?}"),
         }
     }
 }
@@ -1177,7 +1295,15 @@ pub(crate) fn fill(
     sheet: &DefaultsSheet,
     request_extras: Option<&Map<String, Value>>,
 ) -> Result<FillOutcome, ApiError> {
-    fill_at(family, mode, request_dials, sheet, request_extras, None)
+    fill_at(
+        family,
+        mode,
+        request_dials,
+        sheet,
+        request_extras,
+        None,
+        None,
+    )
 }
 
 /// [`fill`] with the engine's INPUT root threaded in: the i2i canvas law (the P3
@@ -1186,6 +1312,13 @@ pub(crate) fn fill(
 /// law identical and leaves only the input-header read inert — the compile-side
 /// mirror (`jobs::check_input_canvas`, fed by the backend's snapshotted input
 /// folder) still refuses an oversized placed input before `VAEEncode`.
+/// [`fill`] with the engine's INPUT root and the installed plan's BACKEND threaded in: the i2i
+/// canvas law (the P3 door wall) reads the PLACED `inputImage` file's header dims, and the
+/// `rtxPost` vendor gate answers on the installed plan's GPU vendor — the NGX SDK is NVIDIA-only.
+/// Only the queue door owns the plane state, so only it can name either fact. `None` keeps every
+/// other law identical: the input-header read goes inert, and for the RTX gate `None` is the
+/// honest no-proof posture — the leg refuses rather than spending a card on a vendor claim the
+/// plane cannot read.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_at(
     family: &str,
@@ -1194,6 +1327,7 @@ pub(crate) fn fill_at(
     sheet: &DefaultsSheet,
     request_extras: Option<&Map<String, Value>>,
     input_root: Option<&std::path::Path>,
+    plan_backend: Option<crate::install::Backend>,
 ) -> Result<FillOutcome, ApiError> {
     let spec = MODE_SPECS
         .iter()
@@ -1212,6 +1346,14 @@ pub(crate) fn fill_at(
     // family-required wall is render-only by the same ruling).
     if matches!(spec.target, ModeTarget::RefmodExport) {
         return fill_refmod(family, request_extras).map(FillOutcome::Export);
+    }
+    // OWNER RULING 2026-12-10 21:55: the same skip for the dial-creation row —
+    // its family law lives in `fill_dialmake` (H3-only, one home), so the
+    // generic family-vocabulary check is skipped for this arm too (an unknown
+    // non-empty family word still meets a `modeUnsupported` naming the row's
+    // one family).
+    if matches!(spec.target, ModeTarget::DialMakeExport) {
+        return fill_dialmake(family, request_extras).map(FillOutcome::DialMake);
     }
     if !defaults::is_known_family(family) {
         return Err(ApiError::new(ErrorKind::BodyInvalid).with_hint(format!(
@@ -1234,6 +1376,10 @@ pub(crate) fn fill_at(
             // Unreachable: the arm returned above, before the family-vocabulary
             // check it must skip (an omitted family is legal there).
             unreachable!("the RefmodExport target arms before the render ladder")
+        }
+        ModeTarget::DialMakeExport => {
+            // Unreachable: the arm returned above, by the same law.
+            unreachable!("the DialMakeExport target arms before the render ladder")
         }
         ModeTarget::Deferred { leg } => {
             let mut hint = format!("mode '{mode}' has no leg in this build; planned: {leg}");
@@ -1314,6 +1460,17 @@ pub(crate) fn fill_at(
             }
             continue;
         }
+        if key == "dials" {
+            // LEG: the H3 Dial Rack on the STILL arm. The wire word is overloaded by
+            // JSON shape — the queue door (`routes.rs`) lifts the ladder OBJECT as the
+            // tier before the fill plane, so only the ARRAY (rack rows) reaches here.
+            // The walls mirror the video arm's `check_video_passthrough_shape("dials")`
+            // from the same constant homes; the arm-ENGAGEMENT pairing (`h3Edit.ref2img`
+            // must be true) rides `check_pairing_laws`, which reads the whole row.
+            check_still_dial_rack(family, value)?;
+            extras.insert(key.clone(), value.clone());
+            continue;
+        }
         if !PASSTHROUGH_KEYS.contains(&key.as_str()) {
             return Err(ApiError::new(ErrorKind::BodyInvalid).with_hint(format!(
                 "'{key}' is not an intent key this plane accepts; the closed set is the stock compiler's optional keys, the slots {SLOT_KEYS:?} and the control keys {CONTROL_KEYS:?}"
@@ -1367,6 +1524,29 @@ pub(crate) fn fill_at(
         resize_from_sheet |= key == "upscaleModel";
         extras.insert(key.to_owned(), value);
     }
+    // PR13 stage 2 leg A red-team — the invoke arm's tiled wall, the temporal wall's sibling,
+    // and BEFORE it on purpose: style:"invoke" regional masking is FULL-FRAME (the ported
+    // mechanism masks the image token grid as one picture), while refine.tiled slices the frame
+    // into overlapping latent tiles — every tile forward would receive the full-image mask
+    // resized into tile-local tokens, whole-layout corruption. The wall fires before the temporal
+    // one so an invoke row that carries tiled refine gets the MECHANISM-specific sentence: today
+    // anima (the leg-A invoke family) IS temporal-latent, and the temporal wall would otherwise
+    // answer first with the family fact — true, but not the law this row's own style choice
+    // violated. The row refuses HERE, before the cycle buys a card.
+    if extras.get("regions").is_some_and(|rows| {
+        rows.as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry.get("style").and_then(Value::as_str) == Some("invoke"))
+        })
+    }) && extras
+        .get("refine")
+        .is_some_and(|block| block.get("tiled").is_some())
+    {
+        return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(
+            "Invalid regions: style \"invoke\" regional masking is full-frame - refine.tiled slices the frame into tiles and the regional mask cannot follow them; drop refine.tiled (the refine pass runs untiled) or use style \"stock\"".to_owned(),
+        ));
+    }
     // A temporal-latent image recipe has no tiled refine: the stock compiler refuses it at PREPARE
     // (`jobs.rs:1224`), which is after the cycle has already bought the VRAM card. The recipe is
     // what the row's own `family` / `diffusion` resolve to, so the door asks the compiler's OWN
@@ -1419,6 +1599,41 @@ pub(crate) fn fill_at(
         if !carried {
             set_dial(&mut fields, key, value.clone(), Tier::Request.word());
         }
+    }
+
+    // THE RECEIPT ECHO FOR MASKS (PR12 F1, design §2): `inputMask` is content — it has
+    // no ladder entry (it is not a dial, and it never becomes a sheet knob: masks are
+    // not defaultable), so the envelope's `extras` could only ever NAME the key. The
+    // row's own value rides the fields array under the request tier's word instead —
+    // the same law the sheet knobs carry above: for a slot-form row this is the
+    // RESOLVED placement (the queue door resolved it before fill ran), for a
+    // placement-form row the placement as given. The echo reads the ROW's extras —
+    // never the mode word, never a sheet — and a row without the key carries no
+    // entry (nothing is invented). The key law closes the carriers at the door: the
+    // image modes other than `inpaint` forbid the key and the video/music passthrough
+    // sets do not hold it, so only inpaint rows can reach this echo — by grammar,
+    // not by a mode gate here.
+    if let Some(value) = extras.get("inputMask") {
+        fields.push(ResolvedField {
+            field: "inputMask",
+            source: Tier::Request.word(),
+            value: value.clone(),
+        });
+    }
+
+    // THE RECEIPT ECHO FOR REGIONS (PR13 stage 1): `regions` is content too — per-region
+    // prompts and mask/area locators have no ladder entry and are never a sheet knob
+    // (regions are not defaultable), so the envelope's `extras` could only ever NAME the
+    // key. The row's own value rides the fields array under the request tier's word,
+    // exactly as `inputMask` does; a row without the key carries no entry (nothing is
+    // invented). Which modes may carry it is the mode table's law (the inpaint row
+    // ADMITS the key; the video/music arms' passthrough sets do not hold it).
+    if let Some(value) = extras.get("regions") {
+        fields.push(ResolvedField {
+            field: "regions",
+            source: Tier::Request.word(),
+            value: value.clone(),
+        });
     }
 
     // The Director still arm (`h3Edit.ref2img: true`) has no strength dial to honour: its scheduler is
@@ -1483,6 +1698,92 @@ pub(crate) fn fill_at(
     };
     check_image_canvas(&plan)?;
     check_pairing_laws(&plan, input_root)?;
+    // PR13 stage 1 — the area/temporal wall, the refine.tiled law's sibling at the queue
+    // door (the compile mirror is `jobs::compile`'s own check before any graph is built).
+    // It answers AFTER the H3 pairing law on purpose: regions never ride the H3 arms at
+    // all, so an H3 row with an area region is the pairing law's refusal, not this one.
+    // The law itself: an `area` locator compiles to the stock ConditioningSetArea-
+    // Percentage, which stores a 4-value percentage tuple; a temporal-latent family's
+    // empty latent is unsqueezed to 5-D and the area resolves against 3 dims, so the row
+    // buys the card and dies at the backend's sampler with `tuple index out of range`
+    // (measured live: every anima/krea-2 area row fails identically). MASK-only rows on
+    // a temporal family are ADMITTED — they measure 3/3 renders done. The recipe is what
+    // the row's own `family` / `diffusion` resolve to, so the door asks the compiler's
+    // OWN chain (`jobs::image_recipe_of`), the same chain the refine.tiled check above
+    // rides, and it is keyed off the temporal flag, NEVER family names: a future 3-D-latent
+    // family inherits the wall.
+    if plan.extras.contains_key("regions")
+        && crate::jobs::image_recipe_of(Some(plan.family.as_str()), plan.slots.diffusion.as_ref())
+            .temporal_latent
+        && plan.extras["regions"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| entry.get("area").is_some()))
+    {
+        return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(
+            "Invalid regions: area locators do not support temporal latent families - this row resolves to a temporal-latent image recipe; replace each area locator with a mask locator or pick a family whose image recipe is not temporal".to_owned(),
+        ));
+    }
+    // PR13 stage 2 leg B — the invoke-style wall at the door, widened (the compile mirror is
+    // `jobs::compile`'s own check): style:"invoke" regions compile to the DaSiWa pack's
+    // per-family invoke node (anima -> DaSiWaRegionalAnimaPrompting, krea-2 ->
+    // DaSiWaRegionalKrea2Prompting, sdxl -> DaSiWaRegionalSdxlPrompting), each porting
+    // InvokeAI's boolean cross-attention mask onto its own DiT. The three ported families
+    // are admitted; every other family refuses. The mechanism is family-specific, so the
+    // wall keys off the row's OWN family id (the explicit `family` or the `diffusion.family`
+    // seat — the same chain `image_recipe_of` reads first); the clipType fallback cannot
+    // prove a family (`stable_diffusion` is shared), so an unnamed family refuses too. The
+    // row refuses HERE, before the cycle buys a card.
+    if plan.extras.contains_key("regions")
+        && plan.extras["regions"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry.get("style").and_then(Value::as_str) == Some("invoke"))
+        })
+    {
+        let named = plan.family.as_str().to_owned();
+        if !matches!(named.as_str(), "anima" | "krea-2" | "sdxl") {
+            return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(format!(
+                "Invalid regions: style \"invoke\" is admitted on the anima, krea-2 and sdxl families only (each family compiles to its own ported InvokeAI cross-attention node); this row names {named}"
+            )));
+        }
+        // PR13 stage 2 leg A red-team — the invoke arm's aspect wall: the ported token grid is
+        // derived from the mask's aspect, and the refine clone rebuilds the mask at the refine
+        // canvas's OWN token count — a refine whose width/height aspect differs from the row
+        // canvas can pick the TRANSPOSED factor pair and misalign every region silently. The
+        // wall reads ROW FACTS ONLY (the merged dials' canvas, the refine block): the mask's own
+        // aspect wall is client-side (the companion script's geometry wall refuses a wrong-aspect
+        // mask before the row queues — the door cannot stat mask bytes cheaply: the mask ledger
+        // stores placements, byte counts and hashes, never pixel resolutions), and the node's
+        // aspect fallback stays documented best-effort for standalone use. Same aspect = the
+        // fallback's pair class holds; a different aspect = refuse.
+        if let Some(refine) = plan.extras.get("refine") {
+            let canvas = (
+                plan.dial("width").and_then(|value| value.as_u64()),
+                plan.dial("height").and_then(|value| value.as_u64()),
+            );
+            let shaped = (
+                refine.get("width").and_then(Value::as_u64),
+                refine.get("height").and_then(Value::as_u64),
+            );
+            if let ((Some(cw), Some(ch)), (Some(rw), Some(rh))) = (canvas, shaped) {
+                if rw * ch != cw * rh {
+                    return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(format!(
+                        "Invalid regions: style \"invoke\" derives the token grid from the mask's aspect - a refine whose aspect differs from the row canvas misaligns every region silently; this row's canvas is {cw}x{ch} and its refine names {rw}x{rh}; use a refine that keeps the canvas aspect or use style \"stock\""
+                    )));
+                }
+            }
+        }
+    }
+    // The NVIDIA vendor wall for `rtxPost`: the stage drives the NVIDIA NGX SDK, and the node
+    // pack registers `DaSiWa_RTX_UpscalerRefiner` even where nvvfx is absent, so the installed
+    // plan's backend is the only reliable vendor truth at admission. The Workbench path gates
+    // `videoPost` the same way (`jobs_workbench.rs` → `validate_rtx_hardware`); this is the still
+    // arm's half of that same predicate, answered at the door so the row refuses before a card
+    // is spent, and an unreadable plan is no proof — it refuses too.
+    if plan.extras.contains_key("rtxPost") {
+        crate::jobs_video_post::validate_rtx_hardware_still(plan_backend.as_ref())
+            .map_err(|problem| ApiError::new(ErrorKind::BodyInvalid).with_hint(problem))?;
+    }
     Ok(FillOutcome::Plan(plan))
 }
 
@@ -1590,6 +1891,11 @@ pub(crate) fn runnable_modes(family: &str) -> Vec<&'static str> {
             // as data here so `GET /v1/families` never promises a mode the queue
             // door would refuse (and never omits one it accepts).
             ModeTarget::RefmodExport => family == REFMOD_FAMILY,
+            // OWNER RULING 2026-12-10 21:55: the dial-creation row is runnable
+            // exactly for its one family — the same H3-only law `fill_dialmake`
+            // enforces, read as data here so `GET /v1/families` never promises a
+            // mode the queue door would refuse.
+            ModeTarget::DialMakeExport => family == DIALMAKE_FAMILY,
             ModeTarget::Deferred { .. } => false,
         })
         .map(|spec| spec.mode)
@@ -1820,6 +2126,50 @@ fn fill_video(
                 )));
             }
         }
+    }
+
+    // D14 (named refusal), WIDENED to every family/mode the probe resolved to the
+    // silent-drop class (PRF2-B W2): the `videos`/`audio` lanes are consumed ONLY by the
+    // ref2va arm on the MiniMax H3 families - the stock compiler builds them into the
+    // REF2VA media bag (`build_media`), and nothing else in this arm reads them. Every
+    // other H3 video mode (`video`/`t2v`/`i2v`/`v2v`, the arm's own vocabulary) reads
+    // only `images` into `h3.references`; the ltx-2/wan recipes consume NO reference lane
+    // at all (their inputs ride firstFrame/lastFrame/sourceVideo and the family block —
+    // the compiler's ltx/wan arms never read the arrays, including ltx-2's ref2va row,
+    // whose block has no media leg). A row carrying the lanes where no recipe reads them
+    // would have them SILENTLY DROPPED, so it refuses by name instead: use the arm that
+    // reads the lane, or remove the lane. `minimax-h3-hyperflow` ref2va rides the gate
+    // through to `build_media`, which carries its own image-only refusal. The mode kind
+    // follows the lane-law neighbours (the `refmods`-on-plain-video refusal and the
+    // HyperFlow lane refusal).
+    if (!references.videos.is_empty() || !references.audio.is_empty())
+        && !(crate::jobs_video::is_h3(family) && ref2va)
+    {
+        let lanes: Vec<&str> = [
+            (!references.videos.is_empty()).then_some("videos"),
+            (!references.audio.is_empty()).then_some("audio"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let word = if lanes.len() == 1 { "lane" } else { "lanes" };
+        let verb = if lanes.len() == 1 {
+            "belongs"
+        } else {
+            "belong"
+        };
+        if crate::jobs_video::is_h3(family) {
+            return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(format!(
+                "the '{}' {word} {verb} to mode ref2va only on the MiniMax H3 families (stock: the REF2VA media bag is their only reader); mode '{}' drops them - use mode ref2va or remove the {word}",
+                lanes.join("', '"),
+                spec.mode
+            )));
+        }
+        return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(format!(
+            "the '{}' {word} dropped by this recipe: the stock video compiler reads them only into the MiniMax H3 families' REF2VA media bag, and family '{family}' mode '{}' consumes neither lane - remove the {word} or run the row on a MiniMax H3 family in mode ref2va",
+            lanes.join("', '"),
+            spec.mode
+        )));
     }
 
     // The film arm's sheet knobs (one ruling, both arms): `latentUpscale` enables the latent
@@ -2200,6 +2550,43 @@ fn check_video_ranges(family: &str, fields: &[ResolvedField]) -> Result<(), ApiE
     Ok(())
 }
 
+/// The H3 Dial Rack on the STILL arm — the sibling of the video arm's
+/// `check_video_passthrough_shape("dials")`. The family wall is the same H3 wall,
+/// arm-aware (video rows OR the `h3Edit.ref2img` Director still arm); the cap is
+/// the same `DIAL_ROWS`; every row answers the stock `validate_dial_row` — one
+/// home, no restated row rules. The still correction is the clip clock: a `time`
+/// curve is sampled against a clip's clock, and a still has no clip, so a row
+/// carrying it refuses here by name (the compile mirror is
+/// `jobs_video::validate_still_dials`). The arm-engagement pairing
+/// (`h3Edit.ref2img: true`) rides `check_pairing_laws`, which sees the whole row.
+fn check_still_dial_rack(family: &str, value: &Value) -> Result<(), ApiError> {
+    let invalid = |hint: String| ApiError::new(ErrorKind::BodyInvalid).with_hint(hint);
+    let mode_unsupported = |hint: String| ApiError::new(ErrorKind::ModeUnsupported).with_hint(hint);
+    if !crate::jobs_video::is_h3(family) {
+        return Err(mode_unsupported(format!(
+            "'dials' is the experimental Dial Rack; it rides MiniMax H3 video rows or the MiniMax H3 still-image Director arm (h3Edit.ref2img); family '{family}' has no rack"
+        )));
+    }
+    let rows = value.as_array().ok_or_else(|| {
+        invalid("dials must be a list of rack rows {dial, strength, on?, time?}".to_owned())
+    })?;
+    if rows.len() > crate::jobs_video::DIAL_ROWS {
+        return Err(invalid(format!(
+            "dials: a list of at most {} rows",
+            crate::jobs_video::DIAL_ROWS
+        )));
+    }
+    for row in rows {
+        crate::jobs_video::validate_dial_row(row).map_err(invalid)?;
+        if row.get("time").is_some() {
+            return Err(mode_unsupported(
+                "Invalid dials: time curves need a video clip clock; the still-image arm has no clip to sample them against - drop the time curves, or run the rack on a MiniMax H3 video row".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The per-key grammars for the video passthrough bag: cheap identifier and shape
 /// checks whose refusals read better than the compiler's, plus the family gates the
 /// stock validator pins (sourceVideo is LTX; latentUpscale runs ltx-2 and
@@ -2216,7 +2603,7 @@ fn check_video_passthrough_shape(key: &str, family: &str, value: &Value) -> Resu
             // directly — no restated row rules.
             if !crate::jobs_video::is_h3(family) {
                 return Err(mode_unsupported(format!(
-                    "'dials' is the experimental Dial Rack; stock runs it on MiniMax H3 video only (family '{family}' has no rack)"
+                    "'dials' is the experimental Dial Rack; it rides MiniMax H3 video rows or the MiniMax H3 still-image Director arm (h3Edit.ref2img); family '{family}' has no rack"
                 )));
             }
             let rows = value.as_array().ok_or_else(|| {
@@ -2256,9 +2643,12 @@ fn check_video_passthrough_shape(key: &str, family: &str, value: &Value) -> Resu
             if value != &json!(true) {
                 return Err(invalid("streamDecode must be true or omitted".to_owned()));
             }
-            if !crate::jobs_video::is_h3(family) {
+            if !crate::jobs_video::is_h3(family)
+                && !crate::jobs_video::is_ltx(family)
+                && !crate::jobs_video::is_wan(family)
+            {
                 return Err(mode_unsupported(format!(
-                    "'streamDecode' requires MiniMax H3 latent upscale; family '{family}' has no stream leg"
+                    "'streamDecode' requires a MiniMax H3, LTX or Wan video row; family '{family}' has no stream leg"
                 )));
             }
         }
@@ -2637,10 +3027,15 @@ fn refmod_bundle_resolves(roots: &[std::path::PathBuf], name: &str) -> bool {
 /// The seats that name a model FILE in the engine's models library, each with the folder it
 /// resolves against. Measured on this box: the backend takes a bare file name and looks inside the
 /// category folder, so `2x-AnimeSharpV4_RCAN.safetensors` is `upscale_models/<name>`.
-const MODEL_FILE_SEATS: [(&str, &str); 3] = [
+const MODEL_FILE_SEATS: [(&str, &str); 4] = [
     ("upscaleModel", "upscale_models"),
     ("refine.upscaleModel", "upscale_models"),
     ("latentUpscale.model", "latent_upscale_models"),
+    // Owner ruling 2026-12-17 (use-pass slice 3 F5): the face pass's SAM checkpoint is a
+    // model FILE seat like the other three — it resolves against `checkpoints/` (the
+    // CheckpointLoaderSimple seat) and a name the shelf does not have used to buy a cycle
+    // and die at PREPARE.
+    ("faceRefine.samCheckpoint", "checkpoints"),
 ];
 
 /// The seats that name a model FILE, read from whatever carries them (a row's intent extras, or a
@@ -2651,6 +3046,7 @@ fn named_model_files(
     top_model: Option<&str>,
     refine: Option<&Value>,
     latent: Option<&Value>,
+    face: Option<&Value>,
 ) -> Vec<(&'static str, String, &'static str)> {
     [
         ("upscaleModel", top_model.map(str::to_owned)),
@@ -2665,6 +3061,12 @@ fn named_model_files(
             "latentUpscale.model",
             latent
                 .and_then(|block| block.get("model"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        ),
+        (
+            "faceRefine.samCheckpoint",
+            face.and_then(|block| block.get("samCheckpoint"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         ),
@@ -2686,7 +3088,7 @@ fn named_model_files(
 }
 
 /// The shelf law, in one sentence, so the queue wall and the sheet-write wall cannot drift apart.
-const MODEL_SHELF_LAW: &str = "An upscale model must sit at `<models root>/upscale_models/<name>`, a latent upscaler at `<models root>/latent_upscale_models/<name>`, and `interpolation` is the only legal non-file model value (a regenerate-only take). Read the names that resolve from the Workbench's model library; ";
+const MODEL_SHELF_LAW: &str = "An upscale model must sit at `<models root>/upscale_models/<name>`, a latent upscaler at `<models root>/latent_upscale_models/<name>`, a face-refine SAM checkpoint at `<models root>/checkpoints/<name>`, and `interpolation` is the only legal non-file model value (a regenerate-only take). Read the names that resolve from the Workbench's model library; ";
 
 /// The words the backend uses when the file is not there - quoted, never restated, so the door's
 /// hint and the failure it prevents are visibly the same fault.
@@ -2707,6 +3109,7 @@ pub(crate) fn check_stored_model_names(
         dials.upscale_model.as_deref(),
         dials.refine.as_ref(),
         dials.latent_upscale.as_ref(),
+        None,
     );
     if named.is_empty() {
         return Ok(());
@@ -2752,6 +3155,7 @@ pub(crate) fn check_upscale_model_files(
         plan.extras().get("upscaleModel").and_then(Value::as_str),
         plan.extras().get("refine"),
         plan.extras().get("latentUpscale"),
+        plan.extras().get("faceRefine"),
     );
     if named.is_empty() {
         return Ok(());
@@ -2763,7 +3167,7 @@ pub(crate) fn check_upscale_model_files(
         .join("; ");
     if roots.is_none_or(|roots| roots.is_empty()) {
         return Err(ApiError::new(ErrorKind::MaintenanceActive).with_hint(format!(
-            "{seats}: no configured models folder is readable, so the door cannot stat the engine's model folders (`<models root>/upscale_models`, `<models root>/latent_upscale_models`) - open the owned DEAS environment, or drop the key rather than queue a render the backend would refuse"
+            "{seats}: no configured models folder is readable, so the door cannot stat the engine's model folders (`<models root>/upscale_models`, `<models root>/latent_upscale_models`, `<models root>/checkpoints`) - open the owned DEAS environment, or drop the key rather than queue a render the backend would refuse"
         )));
     }
     let missing = named
@@ -2776,6 +3180,74 @@ pub(crate) fn check_upscale_model_files(
     }
     Err(ApiError::new(ErrorKind::ModelMissing).with_hint(format!(
         "{seats}: none of these files is in the engine's models library - {}. {MODEL_SHELF_LAW}this row would otherwise have reached the backend and failed there ('{BACKEND_MISSING_MODEL}') after the cycle had already bought the card",
+        missing.join("; ")
+    )))
+}
+
+/// The dial files' seat folder: the rack's files ride the LoRA library - the backend lists them
+/// with the LoRAs (`jobs_video::requirements` stats them on the `loras` sheet) - so a dial named
+/// `<dial>` resolves at `<models root>/loras/<dial>`, and every rack file sits at
+/// `<models root>/loras/dials/<file>`.
+const DIALS_SEAT_FOLDER: &str = "loras";
+/// The same seat the way the hint words it: the folder the dial FILES themselves live in.
+const DIALS_FILES_FOLDER: &str = "loras/dials";
+
+/// The dial-file existence law at the queue door (owner ruling 2026-12-10: catch bad API requests
+/// before they trigger the unload cycle). A rack row naming a dial file the models library does
+/// not have used to queue cleanly, ride the cycle's handoff to PREPARE - which runs AFTER the
+/// cycle freed the model - and die there on the `loras` stat
+/// (`jobs_video::requirements`): a spent cycle and a failed row. Same posture as
+/// [`check_upscale_model_files`]: the door stats the shelf and refuses by naming the row and the
+/// file; when no models root is readable it refuses too, because it cannot PROVE the file is
+/// there. Only ACTIVE rows are stat-ed - an off or zero-strength row never loads its file
+/// (`dial_row_active`, the rack's own activity law), so it can never fail at PREPARE either, and
+/// refusing it would be a NEW refusal the law does not own. Both rack arms ride this wall: the
+/// video passthrough and the `h3Edit.ref2img` still both carry the ARRAY into the plan's extras
+/// under the same `dials` key. The hint stays inside the E26 privacy law: it names the FOLDER,
+/// never a root path.
+pub(crate) fn check_dial_rack_files(
+    plan: &IntentPlan,
+    roots: Option<&[std::path::PathBuf]>,
+) -> Result<(), ApiError> {
+    let Some(rows) = plan.extras().get("dials").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    let active: Vec<(usize, &Value)> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| crate::jobs_video::dial_row_active(row))
+        .collect();
+    if active.is_empty() {
+        return Ok(());
+    }
+    let name_of = |row: &Value| row["dial"].as_str().unwrap_or_default().to_owned();
+    let seats = active
+        .iter()
+        .map(|(index, row)| format!("dials[{index}]: {}", name_of(row)))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if roots.is_none_or(|roots| roots.is_empty()) {
+        return Err(ApiError::new(ErrorKind::MaintenanceActive).with_hint(format!(
+            "{seats}: no configured models folder is readable, so the door cannot stat the engine's dial folder (`<models root>/{DIALS_FILES_FOLDER}`) - open the owned DEAS environment, or drop the rack rows rather than queue a render the backend would refuse"
+        )));
+    }
+    let missing = active
+        .iter()
+        .filter(|(_, row)| {
+            !model_file_resolves(roots.unwrap_or(&[]), DIALS_SEAT_FOLDER, &name_of(row))
+        })
+        .map(|(index, row)| {
+            format!(
+                "dials[{index}]: {} (looked in `<models root>/{DIALS_FILES_FOLDER}/`)",
+                name_of(row)
+            )
+        })
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::new(ErrorKind::ModelMissing).with_hint(format!(
+        "{seats}: none of these files is in the engine's models library - {}. Dial files ride the LoRA library: each row's `dial` resolves at `<models root>/loras/<dial>`, so a rack file sits at `<models root>/{DIALS_FILES_FOLDER}/<file>`. Read the names that resolve from the Workbench's model library; this row would otherwise have reached PREPARE after the cycle had already bought the card, and the cycle would be spent on a row that can never render",
         missing.join("; ")
     )))
 }
@@ -2806,6 +3278,17 @@ fn model_file_resolves(roots: &[std::path::PathBuf], folder: &str, name: &str) -
         || (name.contains(['/', '\\'])
             && name.split(['/', '\\']).next() == Some(folder)
             && stat(name))
+}
+
+/// m2 (PRF2-A): the dialmake terminal honesty stat — the dial file the maker
+/// claims must sit under `<models root>/loras/dials/`, the seat the rack law reads
+/// (`check_dial_rack_files`' own resolution, one home). `None`-answerable: an empty
+/// name never claims a file, and an unreadable/empty root list cannot prove one.
+pub(crate) fn dial_file_resolves(roots: &[std::path::PathBuf], name: &str) -> bool {
+    let Some(reference) = crate::jobs::dial_make::saved_dial_reference(name) else {
+        return false;
+    };
+    model_file_resolves(roots, DIALS_SEAT_FOLDER, &reference)
 }
 
 /// REF2VA media items from the reference arrays: lane order images, then videos,
@@ -3007,11 +3490,49 @@ fn fill_refmod(
     super::results::build_refmod_export(extras)
 }
 
+/// The dial-creation row arm of the fill dispatcher (owner ruling 2026-12-10
+/// 21:55): the same shape as [`fill_refmod`] — a family wall plus the ONE stock
+/// validator over the closed request grammar — and never a plan. The validator
+/// (`jobs_dial_make::validate_dial_make_request`) IS the grammar: unknown keys
+/// (the door's envelope words `mode`/`family` included, when a caller that
+/// skipped the door's parse leaves them), the pairs law, the name law, the
+/// inject vocabulary, the nuisance_dims range and the folder shape all refuse
+/// here with the stock sentences, catch-before-cycle. Nothing POSTs at fill
+/// time: the maker graph rides the drain.
+///
+/// The family law (the H3-only ruling, the same word and shape as `refmod`):
+/// an OMITTED family (`family == ""` at the door — the creation door requires
+/// none) means [`DIALMAKE_FAMILY`]; any other family word is `modeUnsupported`
+/// naming the reason honestly.
+///
+/// # Errors
+///
+/// `bodyInvalid` for grammar/shape refusals (the stock validator's sentences,
+/// the offending key named); a `modeUnsupported` refusal naming the H3-only
+/// family law. Never a plan.
+fn fill_dialmake(
+    family: &str,
+    request_extras: Option<&Map<String, Value>>,
+) -> Result<Value, ApiError> {
+    if !family.is_empty() && family != DIALMAKE_FAMILY {
+        return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(format!(
+            "mode 'dialmake' is the MiniMax H3 dial-creation row: family '{family}' cannot run it (the MAIDialMake maker rides the H3 stack's diffusion models and text encoder; no other family has the arm)",
+        )));
+    }
+    let empty = Map::new();
+    let extras = request_extras.unwrap_or(&empty);
+    let request = Value::Object(extras.clone());
+    crate::jobs::dial_make::validate_dial_make_request(&request)
+        .map_err(|problem| ApiError::new(ErrorKind::BodyInvalid).with_hint(problem))?;
+    Ok(request)
+}
+
 /// The family-side gates for the music arm (`music` / `t2m`): the family must
 /// declare the stock `t2m` pipeline word, and it must have a music compile arm —
-/// the YuE2 row or an ACE-Step row (LEG M14b: the door now mirrors stock
-/// `jobs_music::compile`'s dispatch completely, so the M9e-era honest refusal of the
-/// ACE arm is retired; its pin is replaced by the opened-leg tests).
+/// the YuE2 row, an ACE-Step row or the ACE Music Flash family (LEG M14b: the door
+/// mirrors stock `jobs_music::compile`'s dispatch completely, so the M9e-era honest
+/// refusal of the ACE arm is retired; M-03 opened the flash arm the same way — the
+/// stock dispatch carries it since the official-core landing).
 fn check_music_family(family: &str, spec: &ModeSpec) -> Result<(), ApiError> {
     let declared = defaults::builtin_pipelines(family);
     if !pipeline_gate(spec, declared) {
@@ -3022,19 +3543,20 @@ fn check_music_family(family: &str, spec: &ModeSpec) -> Result<(), ApiError> {
             spec.pipelines.join("|")
         )));
     }
-    if family != MUSIC_YUE2_FAMILY && !is_ace_music_family(family) {
+    if family != MUSIC_YUE2_FAMILY && family != MUSIC_FLASH_FAMILY && !is_ace_music_family(family) {
         return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(format!(
-            "family '{family}' declares the stock t2m pipeline but carries no music compile arm: the door runs the {MUSIC_YUE2_FAMILY} arm and the ACE-Step arm (a builtin.json 'music' profile — the seven ace-step rows); this family has neither"
+            "family '{family}' declares the stock t2m pipeline but carries no music compile arm: the door runs the {MUSIC_YUE2_FAMILY} arm, the ACE-Step arm (a builtin.json 'music' profile — the seven ace-step rows) and the ACE Music Flash arm (the official-core family); this family has none of them"
         )));
     }
     Ok(())
 }
 
 /// Dispatches a `music` or `t2m` request into the stock music-recipe intent,
-/// mirroring stock `jobs_music::compile`'s one-test split (LEG M14b): the YuE2
+/// mirroring stock `jobs_music::compile`'s family split (LEG M14b, M-03): the YuE2
 /// family runs the YuE2 key law ([`fill_music_yue2`], byte-stable from M9e/M11b/
-/// M13), and an ACE-Step family runs the ACE-Step key law ([`fill_music_ace`]).
-/// The two arms share only the recipe identity; the choice is the family word and
+/// M13), the ACE Music Flash family runs the flash key law ([`fill_music_flash`])
+/// and any other ACE-Step family runs the ACE-Step key law ([`fill_music_ace`]).
+/// The arms share only the recipe identity; the choice is the family word and
 /// nothing else, exactly as the stock compiler dispatches.
 fn fill_music(
     spec: &ModeSpec,
@@ -3045,6 +3567,9 @@ fn fill_music(
 ) -> Result<IntentPlan, ApiError> {
     if family == MUSIC_YUE2_FAMILY {
         return fill_music_yue2(spec, family, request_dials, sheet, request_extras);
+    }
+    if family == MUSIC_FLASH_FAMILY {
+        return fill_music_flash(spec, family, request_dials, sheet, request_extras);
     }
     fill_music_ace(spec, family, request_dials, sheet, request_extras)
 }
@@ -3328,9 +3853,14 @@ fn fill_music_yue2(
 ///   — NO `clipType`, because the compiler hard-wires the DualCLIPLoader `"ace"`
 ///   type; a `diffusion` beside a 1.0 row is refused by the stock cause;
 /// * `generation`/`abc`/`sourceAudio`/`audioEncoder` (the YuE2 arm's keys) and
-///   `loras`/`options` are refusals naming the key: the stock derive is
+///   `options` are refusals naming the key: the stock derive is
 ///   `deny_unknown_fields` and those keys are not in the ACE struct. Nothing else in
 ///   this door emits them, so the YuE2 path stays byte-stable beside this arm.
+/// * `loras` is the one optional bag the ACE struct counts (owner ruling
+///   2026-12-15, B-11): it rides the video arm's shape law from its one home
+///   (`check_passthrough_shape`), plus the struct's own facts named at the door —
+///   its Lora has no target slot, and the stock gate counts an empty bag invalid.
+///   The validated bag rides the extras lane verbatim, like the YuE2 arm's keys.
 fn fill_music_ace(
     spec: &ModeSpec,
     family: &str,
@@ -3346,6 +3876,10 @@ fn fill_music_ace(
     // `defaults` block, and `defaults::builtin_defaults` falls back to the `music`
     // profile — the same block the stock Workbench seeds its controls from.
     let mut fields = defaults::resolve(Some(family), Some(spec.mode), request_dials, sheet);
+    // The ACE struct's one optional request key (owner ruling 2026-12-15, B-11):
+    // validated in the match below, riding the extras lane verbatim like the YuE2
+    // arm's abc/sourceAudio/audioEncoder.
+    let mut extras = Map::new();
     let mut slots = Slots::default();
     let mut seed_request: Option<&Value> = None;
     // The music arms keep STRING-only references (`read_reference_array` refuses
@@ -3408,9 +3942,25 @@ fn fill_music_ace(
                 });
             }
             "loras" => {
-                return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(format!(
-                    "family '{family}' carries no LoRAs through the Agent API on a music recipe: the ACE-Step music Intent has an optional loras field for Studio and Movie Maker, but this door has no loras field ruling yet, so --lora has nothing to fold into"
-                )));
+                // OWNER RULING 2026-12-15 (B-11): open under the video arm's shape
+                // law — `check_passthrough_shape` is the one home the E16 fold
+                // already obeys, so neither can drift. The ACE struct's own facts
+                // ride on top, named at the door with their stock causes.
+                check_passthrough_shape("loras", value)?;
+                if value.as_array().is_some_and(Vec::is_empty) {
+                    return Err(invalid(
+                        "loras: the stock ACE-Step gate counts an empty bag invalid (jobs_music_ace::validate) — send at least one {name, strength} pair or omit the key".to_owned(),
+                    ));
+                }
+                if value
+                    .as_array()
+                    .is_some_and(|loras| loras.iter().any(|lora| lora.get("target").is_some()))
+                {
+                    return Err(invalid(
+                        "loras: the ACE-Step music Lora counts {name, strength} only — the stock struct is deny_unknown_fields with no target slot (jobs_music_ace::Lora)".to_owned(),
+                    ));
+                }
+                extras.insert("loras".to_owned(), value.clone());
             }
             "generation" | "abc" | "sourceAudio" | "audioEncoder" => {
                 return Err(invalid(format!(
@@ -3419,7 +3969,7 @@ fn fill_music_ace(
             }
             other => {
                 return Err(invalid(format!(
-                    "'{other}' is not an intent key the '{}' door accepts on an ACE-Step family; the closed set is the slots {SLOT_KEYS:?}, the control keys seed/style/lyrics/planning/maxDuration/ace, and the reference arrays images/videos/audio (all three have no ACE intent key and are refused)",
+                    "'{other}' is not an intent key the '{}' door accepts on an ACE-Step family; the closed set is the slots {SLOT_KEYS:?}, the control keys seed/style/lyrics/planning/maxDuration/ace, the loras bag, and the reference arrays images/videos/audio (all three have no ACE intent key and are refused)",
                     spec.mode
                 )));
             }
@@ -3519,12 +4069,184 @@ fn fill_music_ace(
         seed_mode,
         seed_mode_source,
         seed_value_source,
-        extras: Map::new(),
+        extras,
         slots,
         dropped: Vec::new(),
         recipe_id: MUSIC_RECIPE_ID,
         recipe_version: MUSIC_RECIPE_VERSION,
         key_law: KeyLaw::MusicAce,
+    })
+}
+
+/// Dispatches an ACE Music Flash `music` or `t2m` request into the stock flash key
+/// law (M-03): the official-core Intent (jobs_music_flash.rs) — the two text keys,
+/// the ABC bool, the grid duration, the seed and the two slots. The stock gate's
+/// only mode word is t2m and the sampling constants ride the compiler, not the
+/// intent; the floors are exactly what the Studio sends for a bare run
+/// (`defaultAceMusicFlash`), and the stock gate's own refusals are mirrored here.
+fn fill_music_flash(
+    spec: &ModeSpec,
+    family: &str,
+    request_dials: Option<&Dials>,
+    sheet: &DefaultsSheet,
+    request_extras: Option<&Map<String, Value>>,
+) -> Result<IntentPlan, ApiError> {
+    let invalid = |hint: String| ApiError::new(ErrorKind::BodyInvalid).with_hint(hint);
+    let mut fields = defaults::resolve(Some(family), Some(spec.mode), request_dials, sheet);
+    let mut slots = Slots::default();
+    let mut seed_request: Option<&Value> = None;
+
+    for (key, value) in request_extras.into_iter().flatten() {
+        if DIAL_NAMES.contains(&key.as_str()) {
+            return Err(invalid(format!(
+                "'{key}' is a dial; send it in the dials block, not beside it"
+            )));
+        }
+        if key == "family" {
+            return Err(invalid(
+                "the family is the request's family field; the fill plane writes the intent's family key"
+                    .to_owned(),
+            ));
+        }
+        match key.as_str() {
+            "checkpoint" | "positivePrompt" | "outputPrefix" => {
+                read_slot(key, value, &mut slots)?;
+            }
+            "seed" => seed_request = Some(value),
+            "style" => push_text_field(&mut fields, "style", value, Tier::Request.word())?,
+            "lyrics" => push_text_field(&mut fields, "lyrics", value, Tier::Request.word())?,
+            "maxDuration" => {
+                push_number_field(&mut fields, "maxDuration", value, Tier::Request.word())?;
+            }
+            "abc" => {
+                let toggle = value.as_bool().ok_or_else(|| {
+                    invalid(
+                        "'abc' must be a boolean: the stock flash Intent counts the bool toggle, not a block (jobs_music_flash.rs)".to_owned(),
+                    )
+                })?;
+                fields.push(ResolvedField {
+                    field: "abc",
+                    source: Tier::Request.word(),
+                    value: json!(toggle),
+                });
+            }
+            "diffusion" => {
+                return Err(invalid(
+                    "'diffusion' is not a key the flash door accepts: the family is the official all-in-one checkpoint (loader: checkpoint) and the stock flash Intent counts no component field — the split triple has no lane (jobs_music_flash.rs, deny_unknown_fields)".to_owned(),
+                ));
+            }
+            "ace" | "generation" | "sourceAudio" | "audioEncoder" | "planning" => {
+                return Err(invalid(format!(
+                    "'{key}' is not an intent key the flash door accepts: the stock flash Intent counts the two text keys, the bool abc, the grid maxDuration, the seed and the slots — the ACE block, the YuE2 generation block, the cover keys and the planning word belong to the other music arms"
+                )));
+            }
+            "loras" => {
+                return Err(ApiError::new(ErrorKind::ModeUnsupported).with_hint(format!(
+                    "family '{family}' carries no LoRAs through the Agent API: the stock flash Intent counts no loras field"
+                )));
+            }
+            other => {
+                return Err(invalid(format!(
+                    "'{other}' is not an intent key the '{}' door accepts on an ACE Music Flash family; the closed set is the slots {SLOT_KEYS:?} and the control keys style/lyrics/seed/maxDuration/abc",
+                    spec.mode
+                )));
+            }
+        }
+    }
+
+    // The stock gate's only mode word (jobs_music_flash::validate refuses any other),
+    // and the stock homes for the keys no tier supplied: the prompt slot is the
+    // conditioning text (style — the stock gate refuses a blank style), an absent
+    // lyrics block is the instrumental posture the stock compiler accepts, the
+    // duration is the Workbench seed on the family grid, and the ABC toggle lands
+    // the official template's default route — exactly what Studio sends for a bare
+    // run (defaultAceMusicFlash).
+    fields.push(ResolvedField {
+        field: "mode",
+        source: Tier::Floor.word(),
+        value: json!("t2m"),
+    });
+    if dial_value(&fields, "style").is_none() {
+        if let Some(prompt) = &slots.positive_prompt {
+            fields.push(ResolvedField {
+                field: "style",
+                source: Tier::Request.word(),
+                value: json!(prompt),
+            });
+        }
+    }
+    let style = dial_value(&fields, "style")
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if style.trim().is_empty() {
+        return Err(invalid(
+            "'style' must not be blank: the stock flash gate refuses an empty style (jobs_music_flash.rs) — send the song description or a positivePrompt".to_owned(),
+        ));
+    }
+    if dial_value(&fields, "lyrics").is_none() {
+        fields.push(ResolvedField {
+            field: "lyrics",
+            source: Tier::Floor.word(),
+            value: json!(""),
+        });
+    }
+    if dial_value(&fields, "maxDuration").is_none() {
+        fields.push(ResolvedField {
+            field: "maxDuration",
+            source: Tier::Stock.word(),
+            value: json!(MUSIC_FLASH_DURATION_SEED),
+        });
+    }
+    if dial_value(&fields, "abc").is_none() {
+        fields.push(ResolvedField {
+            field: "abc",
+            source: Tier::Stock.word(),
+            value: json!(MUSIC_FLASH_ABC_DEFAULT),
+        });
+    }
+
+    // The stock gate's own refusals, mirrored at the door (the mirror law: refused
+    // here, not inside the compiler's parse sentence) — the formatted-prompt budget
+    // (shared law: jobs_music_flash::prompt_length), the duration bounds and the
+    // 0.04 s grid step (ComfyUI rounds off-grid values silently; DEAS does not).
+    let lyrics = dial_value(&fields, "lyrics")
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if crate::jobs_music::flash::prompt_length(&style, &lyrics) > MUSIC_FLASH_PROMPT_CHARS {
+        return Err(invalid(
+            "'style+lyrics: the formatted prompt exceeds 4096 characters and the core would truncate it — the stock gate refuses it at the same budget (jobs_music_flash.rs)".to_owned(),
+        ));
+    }
+    if let Some(duration) = dial_value(&fields, "maxDuration").and_then(|value| value.as_f64()) {
+        if !(MUSIC_FLASH_MIN_DURATION..=MUSIC_FLASH_MAX_DURATION).contains(&duration) {
+            return Err(invalid(format!(
+                "'maxDuration' {duration}: the stock gate admits 0.08–600 s (jobs_music_flash.rs)"
+            )));
+        }
+        let scaled = duration / MUSIC_FLASH_DURATION_STEP;
+        if (scaled - scaled.round()).abs() > 1e-7 {
+            return Err(invalid(
+                "'maxDuration' must be a multiple of 0.04 seconds: the node's step — ComfyUI validation rounds silently, DEAS does not (jobs_music_flash.rs)".to_owned(),
+            ));
+        }
+    }
+
+    let (seed, seed_mode, seed_mode_source, seed_value_source) =
+        resolve_seed(&fields, seed_request)?;
+    Ok(IntentPlan {
+        family: family.to_owned(),
+        mode: spec.mode,
+        fields,
+        seed,
+        seed_mode,
+        seed_mode_source,
+        seed_value_source,
+        extras: Map::new(),
+        slots,
+        dropped: Vec::new(),
+        recipe_id: MUSIC_RECIPE_ID,
+        recipe_version: MUSIC_RECIPE_VERSION,
+        key_law: KeyLaw::MusicFlash,
     })
 }
 
@@ -4083,10 +4805,233 @@ pub(crate) fn check_passthrough_shape(key: &str, value: &Value) -> Result<(), Ap
                 ));
             }
         }
+        "regions" => {
+            // The door mirror of compile's closed row grammar (jobs.rs, PR13 stage 1):
+            // 1..8 entries, each with EXACTLY one locator (mask placement OR area
+            // rectangle), a non-empty prompt, and the optional weight/order. The slot
+            // form is NOT a seat of this wall: the e16 resolver rewrites it to a
+            // placement BEFORE fill runs (one home, one grammar), so a slot string
+            // reaching here is the malformed-form refusal the inputMask arm gives.
+            // The H3 pairing stays `check_pairing_laws` (it reads the whole row), as
+            // does the slot resolution (it needs the ledger).
+            let entries = value.as_array().ok_or_else(|| {
+                invalid(
+                    "regions must be an array of 1..8 {mask|area, prompt, weight?, order?, style?} entries"
+                        .to_owned(),
+                )
+            })?;
+            if entries.is_empty() || entries.len() > crate::jobs::MAX_REGIONS {
+                return Err(invalid(format!(
+                    "regions must hold 1..={} entries",
+                    crate::jobs::MAX_REGIONS
+                )));
+            }
+            // Red-team C1 — the invoke weight cap is ROW-LEVEL: the row mechanism below
+            // routes EVERY entry through the invoke arm when ANY entry says "invoke",
+            // so the fp16-overflow cap binds EVERY entry's weight. Computed once here.
+            let row_has_invoke = entries
+                .iter()
+                .any(|entry| entry.get("style").and_then(Value::as_str) == Some("invoke"));
+            for (index, entry) in entries.iter().enumerate() {
+                let Some(object) = entry.as_object() else {
+                    return Err(invalid(format!(
+                        "regions[{index}] must be an object {{mask|area, prompt, weight?, order?, style?}}"
+                    )));
+                };
+                if !object.keys().all(|key| {
+                    ["mask", "area", "prompt", "weight", "order", "style"].contains(&key.as_str())
+                }) {
+                    return Err(invalid(format!(
+                        "regions[{index}] carries an unknown key; the closed set is mask|area (exactly one), prompt, weight?, order?, style?"
+                    )));
+                }
+                let has_mask = object.contains_key("mask");
+                let has_area = object.contains_key("area");
+                if has_mask == has_area {
+                    return Err(invalid(format!(
+                        "regions[{index}] needs exactly one locator: mask or area, never both and never neither"
+                    )));
+                }
+                if has_mask && !object["mask"].as_str().is_some_and(crate::jobs::mask_name) {
+                    return Err(invalid(format!(
+                        "regions[{index}].mask must name a mask uploaded into deas-masks/"
+                    )));
+                }
+                if let Some(area) = object.get("area") {
+                    let rectangle = area.as_object().ok_or_else(|| {
+                        invalid(format!(
+                            "regions[{index}].area must be {{x,y,width,height}} fractions 0..1"
+                        ))
+                    })?;
+                    let edges_ok = rectangle.len() == 4
+                        && ["x", "y", "width", "height"].iter().all(|key| {
+                            rectangle
+                                .get(*key)
+                                .and_then(Value::as_f64)
+                                .is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n))
+                        });
+                    // Every edge is a finite fraction 0..1 (`.get` — a missing edge is a
+                    // refusal, never a panic); THEN the bounds: width/height > 0 and the
+                    // sums within 1. Same law, same order as compile's.
+                    let bounds_ok = ["width", "height"].iter().all(|key| {
+                        rectangle
+                            .get(*key)
+                            .and_then(Value::as_f64)
+                            .is_some_and(|n| n > 0.0)
+                    }) && rectangle
+                        .get("x")
+                        .and_then(Value::as_f64)
+                        .zip(rectangle.get("width").and_then(Value::as_f64))
+                        .is_some_and(|(x, w)| x + w <= 1.0)
+                        && rectangle
+                            .get("y")
+                            .and_then(Value::as_f64)
+                            .zip(rectangle.get("height").and_then(Value::as_f64))
+                            .is_some_and(|(y, h)| y + h <= 1.0);
+                    if !edges_ok || !bounds_ok {
+                        return Err(invalid(format!(
+                            "regions[{index}].area needs {{x,y,width,height}} as finite fractions 0..1 with width/height > 0 and x+width, y+height within 1"
+                        )));
+                    }
+                }
+                match object.get("prompt") {
+                    Some(prompt)
+                        if prompt.as_str().is_some_and(|text| {
+                            !text.is_empty()
+                                && text.encode_utf16().count() <= 16384
+                                && !text.contains('\0')
+                        }) => {}
+                    _ => {
+                        return Err(invalid(format!(
+                            "regions[{index}].prompt must be a non-empty string of at most 16384 UTF-16 units without NUL"
+                        )));
+                    }
+                }
+                if let Some(weight) = object.get("weight") {
+                    if !weight
+                        .as_f64()
+                        .is_some_and(|n| n.is_finite() && (0.0..=10.0).contains(&n))
+                    {
+                        return Err(invalid(format!(
+                            "regions[{index}].weight must be a finite number 0..=10"
+                        )));
+                    }
+                }
+                if let Some(order) = object.get("order") {
+                    if order.as_u64().is_none() {
+                        return Err(invalid(format!(
+                            "regions[{index}].order must be an integer >= 0 (a tie-break only)"
+                        )));
+                    }
+                }
+                // PR13 stage 2 leg A — the per-entry `style` mirror of compile's laws: the
+                // closed vocabulary, the mask-shaped law (an area locator beside "invoke"
+                // refuses HERE, at the door, before any card is bought) and the leg B
+                // measured weight cap (INVOKE_WEIGHT_CAP — the same refusal, same posture).
+                if let Some(style) = object.get("style") {
+                    match style.as_str() {
+                        Some("stock") | Some("invoke") => {}
+                        _ => {
+                            return Err(invalid(format!(
+                                "regions[{index}].style must be \"stock\" or \"invoke\""
+                            )));
+                        }
+                    }
+                    if style.as_str() == Some("invoke") && has_area {
+                        return Err(invalid(format!(
+                            "regions[{index}]: style \"invoke\" is mask-shaped - area locators stay stock-only"
+                        )));
+                    }
+                }
+                // The cap fires ROW-LEVEL (red-team C1): the row's mechanism routes every
+                // entry through the invoke arm when any entry says "invoke", so the cap
+                // binds every entry's weight. The weight law above already refused
+                // anything outside 0..=10, so a weight reaching here is finite and in
+                // range; the cap refuses the measured fp16-overflow band BY NAME (never
+                // a silent clamp).
+                if row_has_invoke {
+                    if let Some(weight) = object.get("weight") {
+                        if weight
+                            .as_f64()
+                            .is_some_and(|n| n > crate::jobs::INVOKE_WEIGHT_CAP)
+                        {
+                            let own_invoke =
+                                object.get("style").and_then(Value::as_str) == Some("invoke");
+                            return Err(invalid(format!(
+                                "regions[{index}].weight: style \"invoke\" caps weight at {:.1} - above it the model's fp16 activations overflow and the row renders black (measured){}",
+                                crate::jobs::INVOKE_WEIGHT_CAP,
+                                if own_invoke {
+                                    "; use style \"stock\" for stronger regional blending (weight up to 10)"
+                                } else {
+                                    "; the row's invoke arm routes EVERY entry through the invoke node, so this cap binds it too - the whole row must go stock to carry a heavier weight"
+                                }
+                            )));
+                        }
+                    }
+                }
+            }
+            // PR13 stage 2 leg A — the row is ONE mechanism: an explicit "stock" beside an
+            // "invoke" refuses (the mirror of compile's mixed-row law).
+            let has_invoke = row_has_invoke;
+            let has_explicit_stock = entries
+                .iter()
+                .any(|entry| entry.get("style").and_then(Value::as_str) == Some("stock"));
+            if has_invoke && has_explicit_stock {
+                return Err(invalid(
+                    "regions: style is per-row in this build - an explicit \"stock\" entry beside an \"invoke\" entry refuses; give the whole row one style".to_owned(),
+                ));
+            }
+        }
         "upscaleModel" => {
             if !value.as_str().is_some_and(crate::jobs::comfy_model_name) {
                 return Err(invalid(
                     "upscaleModel must be a listed upscale model name".to_owned(),
+                ));
+            }
+        }
+        "inputResize" => {
+            // The door mirror of compile's closed-shape law (jobs.rs:1266-1292) — the
+            // same closed set: {width, height, crop} with `pad` optional, crop
+            // `center`|`disabled`, foreign keys refused. A malformed block used to queue
+            // and die at compile AFTER the cycle bought the card; it answers here with
+            // the accepted shape named. The padding-sum-equals-output law needs the
+            // ladder and stays `check_pairing_laws`' (it reads the whole row), as do the
+            // target's canvas bounds there.
+            let Some(object) = value.as_object() else {
+                return Err(invalid(
+                    "inputResize needs {width,height,crop,pad?}: crop is center|disabled, width/height integers 8..=8192 aligned to 8".to_owned(),
+                ));
+            };
+            // The same predicate compile's `aligned` applies (finite, in range, aligned).
+            let aligned = |v: Option<&Value>, min: f64| {
+                v.and_then(Value::as_f64)
+                    .is_some_and(|n| n.is_finite() && n >= min && n <= 8192.0 && n % 8.0 == 0.0)
+            };
+            let shape_ok = (3..=4).contains(&object.len())
+                && !object
+                    .keys()
+                    .any(|k| !["width", "height", "crop", "pad"].contains(&k.as_str()))
+                && object.contains_key("width")
+                && object.contains_key("height")
+                && object["crop"]
+                    .as_str()
+                    .is_some_and(|c| ["center", "disabled"].contains(&c))
+                && aligned(object.get("width"), 8.0)
+                && aligned(object.get("height"), 8.0);
+            let pad_ok = match object.get("pad") {
+                None => true,
+                Some(pad) => {
+                    let sides = ["left", "right", "top", "bottom"];
+                    pad.as_object().is_some_and(|o| {
+                        o.len() == 4
+                            && !o.keys().any(|k| !sides.contains(&k.as_str()))
+                            && sides.iter().all(|k| aligned(o.get(*k), 0.0))
+                    })
+                }
+            };
+            if !shape_ok || !pad_ok {
+                return Err(invalid(
+                    "inputResize needs {width,height,crop,pad?}: crop is center|disabled, width/height integers 8..=8192 aligned to 8, pad is {left,right,top,bottom} each 0..=8192 aligned to 8".to_owned(),
                 ));
             }
         }
@@ -4256,17 +5201,31 @@ pub(crate) fn check_passthrough_shape(key: &str, value: &Value) -> Result<(), Ap
                     "nativeImageReference needs {method, images}".to_owned(),
                 ));
             };
-            if object.len() != 2 || !object["method"].is_string() {
+            // MD-12: the stock compile additionally admits `resolution` (integer 0..4096, the
+            // node's own min/max) on qwen-image-2.1 rows; the door mirrors that key law so a bad
+            // bag dies here instead of after a cycle.
+            let shape = object.len() == 2
+                || (object.len() == 3
+                    && object.contains_key("resolution")
+                    && object["method"] == "qwen-image-2.1"
+                    && object["resolution"].as_u64().is_some_and(|n| n <= 4096));
+            if !shape || !object["method"].is_string() {
                 return Err(invalid(
-                    "nativeImageReference needs {method, images}".to_owned(),
+                    "nativeImageReference needs {method, images} (plus an optional integer resolution 0..4096 on qwen-image-2.1 rows)".to_owned(),
                 ));
             }
         }
-        // maskBlur, inpaintCrop, inputResize, h3Edit, faceRefine, skipLayers,
-        // latentUpscale and wildcard carry value laws the stock compiler owns; the
-        // numeric canvas mirrors for refine, inputResize, inpaintCrop and
-        // inputLayers live beside the grammars below, and the pairing laws are
-        // enforced in `check_pairing_laws`.
+        // `rtxPost` is the direct-law case: the TVE/video arm already owns this exact stage
+        // table (`jobs_video_post::validate_rtx`, the same object `videoPost.rtx` carries), so
+        // the door calls it with the still's key word rather than restating the tiers.
+        "rtxPost" => {
+            crate::jobs_video_post::validate_rtx(value, "rtxPost").map_err(invalid)?;
+        }
+        // maskBlur, inpaintCrop, h3Edit, faceRefine, skipLayers, latentUpscale and
+        // wildcard carry value laws the stock compiler owns; the numeric canvas mirrors
+        // for refine, inpaintCrop and inputLayers live beside the grammars below, and
+        // the pairing laws are enforced in `check_pairing_laws`.
+        // (`inputResize` no longer falls here: its closed shape has its own arm above.)
         _ => {}
     }
     Ok(())
@@ -4470,6 +5429,18 @@ fn check_pairing_laws(
         ));
     }
 
+    // PR13 stage 1 — the H3 law, mirrored from compile: regions ride the image
+    // conditioning legs (KSampler/CFGGuider); the H3 arms route conditioning through
+    // their own nodes, where a region mask is a plausible SILENT NO-OP (the design
+    // §5(b) H3 trap). The compile mirror refuses the pair by name before any graph
+    // is built; the door answers it here so the row never spends a cycle to die.
+    if has("regions") && has("h3Edit") {
+        return Err(refusal(
+            "regions",
+            "the MiniMax H3 arms route conditioning through their own nodes, where a region mask is a silent no-op; regions ride the image families only",
+        ));
+    }
+
     // The i2i canvas law (P3): an unresized, uncropped `inputImage` encodes at the
     // SOURCE's own dims (`LoadImage` -> `VAEEncode`, jobs.rs:1111-1127), so legal
     // dials do not bound the canvas. The door reads the placed file's header dims
@@ -4629,6 +5600,63 @@ fn check_pairing_laws(
             ));
         }
     }
+    // `rtxPost`: owner ruling 2026-12-13 — legal for any image family; there is no
+    // pairing law left on this key (the old h3Edit/minimax-h3 wall is gone). A mask is
+    // no obstacle (unlike the latent upscaler, this node takes a decoded IMAGE batch,
+    // and the inpaint composite is upstream).
+    // The leg law (R1, owner-approved) is ONE home with the compiler
+    // (`jobs_video_post::rtx_post_leg_refusal`): a row carrying refine / inputResize /
+    // inpaintCrop / a reshaping latentUpscale refuses by name with the SAME words the
+    // compiler answers, because the RTX stage cannot yet measure those legs' output
+    // canvas. A plain t2i/i2i row keeps `rtxPost` (the i2i-native residual rides the
+    // input-header canvas law above, honestly: dials do not bound the source's own dims).
+    // The RESULT canvas law is the compiler's own wall and the SAME sentence (R6/T15):
+    // the shared home (`jobs_video_post::rtx_post_canvas_law`) computes the effective
+    // canvas with the stock function (`rtx_result_canvas`) and applies the full canvas
+    // predicate — edge alignment AND the pixel product — so the door no longer answers
+    // ceiling-only. The source extent is the row's own validated pair EXCEPT when the
+    // input picture governs the render extent (W1, PRF2-B): on an i2i/inpaint/H3-stock
+    // still row the stage multiplies the DECODED image's own edges, which is the INPUT
+    // picture's dims — the legal dials do not bound them (the P3 law above says the same
+    // for the encode side). There the RESULT is measured from the input header dims the
+    // door already reads, so the shared sentence carries honest numbers; the ref2img
+    // Director arm is the exception (its canvas IS the requested width/height pair,
+    // jobs.rs `h3_refmod_still`), and bracketed stock sources or an unreadable header
+    // stay inert on the dial pair (the grammar laws keep refusing those shapes). The
+    // canvas-reshaping legs are refused by name before any canvas math.
+    if let Some(rtx) = extras.get("rtxPost") {
+        if let Some(refusal) = crate::jobs_video_post::rtx_post_leg_refusal(extras) {
+            return Err(ApiError::new(ErrorKind::BodyInvalid).with_hint(refusal));
+        }
+        let scale = rtx["upscale"]["scale"].as_f64().unwrap_or(1.0);
+        let mut source_w = plan
+            .dial("width")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        let mut source_h = plan
+            .dial("height")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        if !crate::jobs::h3_ref2img_engaged(extras.get("h3Edit")) {
+            if let (Some(root), Some(name)) =
+                (input_root, extras.get("inputImage").and_then(Value::as_str))
+            {
+                // `inputResize`/`inpaintCrop` cannot be tested here: the leg law above
+                // has already refused this row beside either key.
+                if !name.contains('[') && crate::jobs::model_name(name) {
+                    let head = read_head_bytes(&root.join(name), 64);
+                    if let Some((width, height)) =
+                        head.as_deref().and_then(crate::jobs::image_header_dims)
+                    {
+                        source_w = width;
+                        source_h = height;
+                    }
+                }
+            }
+        }
+        crate::jobs_video_post::rtx_post_canvas_law(source_w, source_h, scale)
+            .map_err(|hint| ApiError::new(ErrorKind::BodyInvalid).with_hint(hint))?;
+    }
     // H3 stills: the stock DEAS picture-edit arm (`MiniMaxH3ReferenceToVideo`, canvas matched to the
     // input picture) is the DEFAULT, and the Director-based still arm — which buys the RefMod lane AND a
     // free custom canvas — engages only on the NAMED switch, `h3Edit.ref2img: true` (owner ruling
@@ -4714,6 +5742,18 @@ fn check_pairing_laws(
             // An audio VAE with no arm has nothing to load: the pair travels together, either way.
             return Err(refusal("h3Edit.audioVae", H3_REF2IMG_AUDIO_ORPHAN_LAW));
         }
+    }
+    // The Dial Rack on a STILL row rides the Director arm only: the ARRAY `dials`
+    // wire word on an image row IS the rack, and the arm it steers
+    // (`MiniMaxH3Director`) engages on `h3Edit.ref2img: true`. The stock mirror
+    // (`jobs::compile`) refuses the rack off the arm with the same story; the
+    // family wall, the cap and the row grammar already answered at the request
+    // tier (`check_still_dial_rack`).
+    if has("dials") && !crate::jobs::h3_ref2img_engaged(extras.get("h3Edit")) {
+        return Err(refusal(
+            "dials",
+            "the rack rides the h3Edit.ref2img Director still arm on image rows (or a MiniMax H3 video row); this row engages neither",
+        ));
     }
     // Skip Layer Guidance is MOSS-Image only; SDXL ReVision needs the plain checkpoint.
     if has("skipLayers") && clip_type != Some("moss_image") {
@@ -4847,13 +5887,19 @@ mod tests {
     }
 
     #[test]
-    fn the_sam3_mode_words_are_design_excluded_and_name_the_closed_13() {
+    fn the_sam3_mode_words_are_design_excluded_and_name_the_closed_vocabulary() {
         // LEG M12 manager ruling: sam3/sam3_video are DESIGN-EXCLUDED v1 words.
         // The stock compile arms exist (jobs.rs:453-457); the vocabulary does not
-        // carry the words, and the door refuses them naming every member of the 13.
+        // carry the words, and the door refuses them naming every member of the
+        // closed vocabulary (fourteen words since owner ruling 2026-12-10 21:55
+        // added `dialmake`).
         // (The verified class is `bodyInvalid` — an out-of-vocabulary word — NOT the
         // `modeUnsupported` a Deferred in-vocabulary word earns.)
-        assert_eq!(MODES.len(), 13, "the closed vocabulary stays 13 words");
+        assert_eq!(
+            MODES.len(),
+            14,
+            "the closed vocabulary stays closed and named"
+        );
         assert!(
             !MODES.contains(&"sam3") && !MODES.contains(&"sam3_video"),
             "the sam3 words are excluded by ruling, not by omission"
@@ -4868,7 +5914,7 @@ mod tests {
             for word in MODES {
                 assert!(
                     hint_names(&refusal, word),
-                    "the refusal must name the closed 13; missing '{word}': {hint}"
+                    "the refusal must name the closed vocabulary; missing '{word}': {hint}"
                 );
             }
         }
@@ -5227,6 +6273,326 @@ mod tests {
         .expect("untiled refine on a temporal family stays legal");
     }
 
+    /// The queue-time half of the area/temporal wall (the refine.tiled trap's sibling,
+    /// measured live: every anima/krea-2 area-region row died at the backend's sampler
+    /// AFTER the cycle had bought the card - the stock area node's percentage tuple cannot
+    /// be resolved against the family's 3-D latents). The door answers `modeUnsupported`
+    /// naming the law and the fix; MASK-only regions on the same families are ADMITTED
+    /// (measured working); a non-temporal family admits both locators unchanged.
+    #[test]
+    fn area_regions_on_a_temporal_latent_family_refuse_at_the_queue() {
+        let area = r#"{"regions":[{"area":{"x":0,"y":0,"width":0.5,"height":0.5},"prompt":"x"}]}"#;
+        for family in ["anima", "krea-2"] {
+            let refused = body(
+                fill(family, "t2i", None, &sheet("{}"), Some(&extras(area)))
+                    .expect_err("the temporal family refuses the area locator at the queue"),
+            );
+            assert_eq!(refused["reason"], "modeUnsupported");
+            assert!(
+                hint_names(
+                    &refused,
+                    "area locators do not support temporal latent families"
+                ),
+                "names the law: {refused}"
+            );
+            assert!(
+                hint_names(&refused, "replace each area locator with a mask locator"),
+                "names the fix: {refused}"
+            );
+        }
+        // A MIXED row refuses too: one area entry behind a legal mask still carries it.
+        let mixed = r#"{"regions":[{"mask":"deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png","prompt":"x"},{"area":{"x":0,"y":0,"width":0.5,"height":0.5},"prompt":"y"}]}"#;
+        let refused = body(
+            fill("krea-2", "t2i", None, &sheet("{}"), Some(&extras(mixed)))
+                .expect_err("one area entry refuses the row"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported");
+        // MASK-only regions on a temporal family are admitted (measured working).
+        let masks = r#"{"regions":[{"mask":"deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png","prompt":"x"}]}"#;
+        let admitted = fill("anima", "t2i", None, &sheet("{}"), Some(&extras(masks)))
+            .expect("mask regions on a temporal family ride")
+            .plan();
+        assert!(admitted.extras.contains_key("regions"));
+        // A non-temporal family admits both locators unchanged.
+        fill("sdxl", "t2i", None, &sheet("{}"), Some(&extras(area)))
+            .expect("sdxl's recipe is not temporal-latent, so the area locator rides");
+    }
+
+    /// PR13 stage 2 leg B — the invoke-style walls at the queue (the compile-side mirrors are
+    /// jobs.rs's validation + wall sections): the closed style vocabulary and the mask-shaped
+    /// law refuse in the regions arm itself (`bodyInvalid` naming the law), and the family law
+    /// (leg B: the anima, krea-2 and sdxl ports are admitted; every other family refuses)
+    /// answers with `modeUnsupported` naming the law and the fix BEFORE the cycle buys a
+    /// card. The mask locator is the only form the invoke arm admits.
+    #[test]
+    fn regions_invoke_style_walls_at_the_queue() {
+        let mask = "deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png";
+        // The closed vocabulary: anything but "stock"/"invoke" refuses, by name.
+        for bad_style in ["turbo", "Stock", "INVOKE", ""] {
+            let row = format!(
+                r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"{bad_style}"}}]}}"#
+            );
+            let refused = body(
+                fill("anima", "t2i", None, &sheet("{}"), Some(&extras(&row)))
+                    .expect_err("the unknown style word refuses at the door"),
+            );
+            assert_eq!(refused["reason"], "bodyInvalid");
+            assert!(hint_names(&refused, "style"), "names the law: {refused}");
+        }
+        // The mask-shaped law: an area locator beside "invoke" refuses at the door.
+        let area_invoke = r#"{"regions":[{"area":{"x":0,"y":0,"width":0.5,"height":0.5},"prompt":"x","style":"invoke"}]}"#;
+        let refused = body(
+            fill(
+                "anima",
+                "t2i",
+                None,
+                &sheet("{}"),
+                Some(&extras(area_invoke)),
+            )
+            .expect_err("the area locator beside invoke refuses"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid");
+        assert!(
+            hint_names(&refused, "mask-shaped"),
+            "names the law: {refused}"
+        );
+        // The per-row mechanism law: an explicit "stock" beside an "invoke" refuses.
+        let mixed = format!(
+            r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke"}},{{"mask":"{mask}","prompt":"y","style":"stock"}}]}}"#
+        );
+        let refused = body(
+            fill("anima", "t2i", None, &sheet("{}"), Some(&extras(&mixed)))
+                .expect_err("the mixed-style row refuses"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid");
+        assert!(hint_names(&refused, "per-row"), "names the law: {refused}");
+        // The family law (leg B): each ported family admits the invoke arm with the mask
+        // locator…
+        let ok = format!(r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke"}}]}}"#);
+        for family in ["anima", "krea-2", "sdxl"] {
+            let admitted = fill(family, "t2i", None, &sheet("{}"), Some(&extras(&ok)))
+                .unwrap_or_else(|e| panic!("{family}: the family admits the invoke arm: {e}"))
+                .plan();
+            assert!(admitted.extras.contains_key("regions"));
+        }
+        // …every other family refuses with the law named, before any card is bought.
+        let family = "flux2";
+        let refused = body(
+            fill(family, "t2i", None, &sheet("{}"), Some(&extras(&ok)))
+                .expect_err("the family law refuses the invoke arm"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported");
+        assert!(
+            hint_names(&refused, "anima, krea-2 and sdxl families only"),
+            "{family}: names the law: {refused}"
+        );
+        // The stock arm is untouched: a stock row on the same family compiles unchanged.
+        let stock = format!(r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"stock"}}]}}"#);
+        fill("anima", "t2i", None, &sheet("{}"), Some(&extras(&stock)))
+            .expect("style stock keeps the stage-1 compile");
+    }
+
+    /// PR13 stage 2 leg B — the MEASURED invoke weight cap at the door (the compile mirror is
+    /// jobs.rs's per-entry style block, `INVOKE_WEIGHT_CAP`): style "invoke" + weight > 2.0
+    /// refuses `bodyInvalid` naming the measurement and the fix (style "stock" for stronger
+    /// regional blending) BEFORE any card is bought — never a silent clamp. The weight range
+    /// law (0..=10) answers first for anything outside it, so the cap only reads weights the
+    /// range law admitted. The boundary 2.0 itself admits, and the cap is INVOKE-ONLY: the
+    /// stock arm keeps the full 0..=10 range (output-blend semantics, measured fine).
+    #[test]
+    fn regions_invoke_style_weight_cap_at_the_queue() {
+        let mask = "deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png";
+        // the measured band refuses, by name: just over the ceiling, the measured black,
+        // and the range cap itself (invoke-only).
+        for weight in ["2.01", "3", "10"] {
+            let row = format!(
+                r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke","weight":{weight}}}]}}"#
+            );
+            let refused = body(
+                fill("anima", "t2i", None, &sheet("{}"), Some(&extras(&row)))
+                    .expect_err("the invoke weight cap refuses at the door"),
+            );
+            assert_eq!(refused["reason"], "bodyInvalid");
+            assert!(
+                hint_names(&refused, "caps weight at 2.0"),
+                "names the cap: {refused}"
+            );
+            assert!(
+                hint_names(&refused, "renders black"),
+                "names the measurement: {refused}"
+            );
+        }
+        // the boundary itself admits (the measured ceiling: 420 model calls, zero NaN)
+        let ok = format!(
+            r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke","weight":2.0}}]}}"#
+        );
+        let admitted = fill("anima", "t2i", None, &sheet("{}"), Some(&extras(&ok)))
+            .expect("weight 2.0 is the measured ceiling - admitted")
+            .plan();
+        assert!(admitted.extras.contains_key("regions"));
+        // the cap is INVOKE-ONLY: stock weight 10 rides (mask locator — the area locator
+        // stays refused on this temporal family by its own wall, above this one).
+        let stock = format!(
+            r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"stock","weight":10}}]}}"#
+        );
+        fill("anima", "t2i", None, &sheet("{}"), Some(&extras(&stock)))
+            .expect("style stock keeps the 0..=10 range");
+    }
+
+    /// Red-team C1 — the invoke weight cap is ROW-LEVEL at the door too: the row's
+    /// mechanism routes EVERY entry through the invoke arm when any entry says
+    /// "invoke", so an UNSTYPED entry's weight over the cap refuses `bodyInvalid`
+    /// by name BEFORE any card is bought (it used to slip past the per-entry wall).
+    #[test]
+    fn regions_invoke_cap_is_row_level_at_the_queue() {
+        let mask = "deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png";
+        // [{invoke}, {unstyled weight 5}] refuses, naming the entry and the cap
+        let row = format!(
+            r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke"}},{{"mask":"{mask}","prompt":"y","weight":5}}]}}"#
+        );
+        let refused = body(
+            fill("anima", "t2i", None, &sheet("{}"), Some(&extras(&row)))
+                .expect_err("the row-level invoke cap refuses at the door"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid");
+        assert!(
+            hint_names(&refused, "regions[1].weight"),
+            "names the entry: {refused}"
+        );
+        assert!(
+            hint_names(&refused, "caps weight at 2.0"),
+            "names the cap: {refused}"
+        );
+        assert!(
+            hint_names(&refused, "renders black"),
+            "names the measurement: {refused}"
+        );
+        // the same row with every weight at the ceiling admits
+        let ok = format!(
+            r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke"}},{{"mask":"{mask}","prompt":"y","weight":2.0}}]}}"#
+        );
+        let admitted = fill("anima", "t2i", None, &sheet("{}"), Some(&extras(&ok)))
+            .expect("an invoke row with every weight <= the cap admits")
+            .plan();
+        assert!(admitted.extras.contains_key("regions"));
+    }
+
+    /// PR13 stage 2 leg A red-team — the invoke arm's refine walls at the door: the ported
+    /// mechanism masks the image token grid as ONE picture, so a refine that tiles the frame or
+    /// changes the canvas aspect misaligns the mask silently (the node's aspect fallback picks
+    /// the transposed factor pair). Both walls read ROW FACTS ONLY and answer `modeUnsupported`
+    /// before the cycle buys a card; the mask's OWN aspect wall is client-side (the companion
+    /// script's geometry wall — the door cannot stat mask bytes cheaply: the mask ledger stores
+    /// placements, byte counts and hashes, never pixel resolutions). The tiled wall answers
+    /// BEFORE the temporal wall on purpose: today anima IS temporal-latent, and the row's own
+    /// style choice is the law it violated.
+    #[test]
+    fn regions_invoke_style_refine_walls_at_the_door() {
+        let mask = "deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png";
+        // (1) invoke + refine.tiled refuses with the INVOKE law named — before the temporal
+        // wall's sentence (anima is temporal-latent; the row's style choice is the law it broke).
+        let tiled = format!(
+            r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke"}}],"refine":{{"width":1024,"height":1024,"denoise":0.4,"tiled":{{"tileWidth":512,"tileHeight":512,"overlap":64}}}}}}"#
+        );
+        let refused = body(
+            fill("anima", "refine", None, &sheet("{}"), Some(&extras(&tiled)))
+                .expect_err("the invoke arm refuses a tiled refine at the door"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported");
+        assert!(
+            hint_names(&refused, "full-frame"),
+            "names the law: {refused}"
+        );
+        assert!(
+            !refused["hint"].as_str().unwrap().contains("temporal"),
+            "the invoke law answers before the temporal wall's sentence: {refused}"
+        );
+        // The wall keys off the row's STYLE, not the family: a non-anima invoke row with a
+        // tiled refine gets the mechanism sentence too (the family law would answer a row
+        // without the refine key).
+        let sdxl_tiled = fill("sdxl", "refine", None, &sheet("{}"), Some(&extras(&tiled)))
+            .expect_err("the tiled wall fires before the family law");
+        let refused = body(sdxl_tiled);
+        assert_eq!(refused["reason"], "modeUnsupported");
+        assert!(hint_names(&refused, "full-frame"), "{refused}");
+        // (2) invoke + an aspect-changing refine refuses, naming both canvases (the anima stock
+        // canvas is 1024x1024; a 512x768 refine is 2:3 against it).
+        let reshaping = format!(
+            r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke"}}],"refine":{{"width":512,"height":768,"denoise":0.4}}}}"#
+        );
+        let refused = body(
+            fill(
+                "anima",
+                "refine",
+                None,
+                &sheet("{}"),
+                Some(&extras(&reshaping)),
+            )
+            .expect_err("the aspect wall refuses a canvas-aspect-changing refine"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported");
+        assert!(hint_names(&refused, "aspect"), "names the law: {refused}");
+        assert!(
+            hint_names(&refused, "1024x1024") && hint_names(&refused, "512x768"),
+            "names both canvases: {refused}"
+        );
+        // The wall reads the ROW's own canvas, not the stock one: a row stamping 1024x768
+        // (4:3) admits a 512x384 refine (same aspect) and refuses its transpose (768x512).
+        let dials: Dials = serde_json::from_str(r#"{"width":1024,"height":768}"#).unwrap();
+        let same_aspect = format!(
+            r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke"}}],"refine":{{"width":512,"height":384,"denoise":0.4}}}}"#
+        );
+        fill(
+            "anima",
+            "refine",
+            Some(&dials),
+            &sheet("{}"),
+            Some(&extras(&same_aspect)),
+        )
+        .expect("a same-aspect refine keeps the fallback's pair class");
+        let transposed = format!(
+            r#"{{"regions":[{{"mask":"{mask}","prompt":"x","style":"invoke"}}],"refine":{{"width":768,"height":512,"denoise":0.4}}}}"#
+        );
+        let refused = body(
+            fill(
+                "anima",
+                "refine",
+                Some(&dials),
+                &sheet("{}"),
+                Some(&extras(&transposed)),
+            )
+            .expect_err("the transposed refine refuses"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported");
+        // The stock arm is untouched by both walls: a stock row keeps the temporal law for
+        // tiled refine, and an aspect-changing refine is not its law at all.
+        let stock_tiled = r#"{"regions":[{"mask":"deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png","prompt":"x"}],"refine":{"width":1024,"height":1024,"denoise":0.4,"tiled":{"tileWidth":512,"tileHeight":512,"overlap":64}}}"#;
+        let refused = body(
+            fill(
+                "anima",
+                "refine",
+                None,
+                &sheet("{}"),
+                Some(&extras(stock_tiled)),
+            )
+            .expect_err("the stock row still hits the temporal wall"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported");
+        assert!(
+            hint_names(&refused, "temporal latent families"),
+            "the stock row keeps the temporal sentence: {refused}"
+        );
+        let stock_reshaping = r#"{"regions":[{"mask":"deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png","prompt":"x"}],"refine":{"width":512,"height":768,"denoise":0.4}}"#;
+        fill(
+            "anima",
+            "refine",
+            None,
+            &sheet("{}"),
+            Some(&extras(stock_reshaping)),
+        )
+        .expect("the aspect wall is invoke-only: a stock row's refine is untouched");
+    }
+
     #[test]
     fn a_model_file_the_library_does_not_have_refuses_at_the_queue() {
         let shelf = tempfile::TempDir::new().expect("a temp models root");
@@ -5368,6 +6734,220 @@ mod tests {
         .plan();
         check_upscale_model_files(&spelled, Some(&roots))
             .expect("a name spelled with its own seat's folder resolves where the loader looks");
+    }
+
+    #[test]
+    fn a_face_refine_sam_checkpoint_the_shelf_does_not_have_refuses_at_the_queue() {
+        // Owner ruling 2026-12-17 (use-pass slice 3 F5): the SAM seat joins the shelf gate —
+        // a name the shelf does not have is a queue refusal, not a cycle spent at PREPARE.
+        let shelf = tempfile::TempDir::new().expect("a shelf");
+        let roots = vec![shelf.path().to_path_buf()];
+        let absent = fill(
+            "minimax-h3",
+            "i2i",
+            None,
+            &sheet(r#"{"families":{"minimax-h3":{"denoise":0.6}}}"#),
+            Some(&extras(
+                r#"{
+                    "checkpoint": "minimax_h3/model.safetensors",
+                    "positivePrompt": "the keeper's face, detail recovered",
+                    "outputPrefix": "agent/face",
+                    "diffusion": {"textEncoder": "minimax_h3.safetensors", "clipType": "minimax", "vae": "h3_video_vae.safetensors"},
+                    "inputImage": "deas-inputs/pic.png",
+                    "h3Edit": {"shiftVideo": 1.0, "shiftAudio": 1.0},
+                    "faceRefine": {"samCheckpoint": "SAM3/sam3.1_multiplex_fp16.safetensors", "prompt": "face", "threshold": 0.3, "maxObjects": 8, "detectInterval": 1, "denoise": 0.35, "cropFactor": 2.0, "feather": 24}
+                }"#,
+            )),
+        )
+        .expect("the shape wall admits the block; the shelf is the question")
+        .plan();
+        let problem = check_upscale_model_files(&absent, Some(&roots))
+            .expect_err("a SAM name the shelf does not have is a queue refusal, not a spent cycle");
+        let hint = problem.hint().unwrap_or_default().to_owned();
+        assert!(hint.contains("faceRefine.samCheckpoint"), "{hint}");
+        assert!(hint.contains("checkpoints"), "{hint}");
+        // And a name that DOES sit on the checkpoints shelf passes.
+        std::fs::create_dir_all(shelf.path().join("checkpoints/SAM3")).expect("the seat folder");
+        std::fs::write(
+            shelf
+                .path()
+                .join("checkpoints/SAM3/sam3.1_multiplex_fp16.safetensors"),
+            b"x",
+        )
+        .expect("the SAM file on its shelf");
+        check_upscale_model_files(&absent, Some(&roots))
+            .expect("a SAM name on the shelf resolves where the loader looks");
+    }
+
+    /// m2 (PRF2-A): the dialmake terminal honesty stat — the claimed dial file
+    /// resolves under `<models root>/loras/dials/`, the seat the rack law reads (the
+    /// same `model_file_resolves` home), and only there: an absent file, an empty name,
+    /// an empty root list and a file under a DIFFERENT category folder all answer
+    /// false. The maker normalizes the request name; the stat sees that normalization
+    /// through `saved_dial_reference`.
+    #[test]
+    fn the_dial_terminal_stat_reads_the_rack_seat_and_nothing_else() {
+        let root = tempfile::tempdir().expect("models root");
+        std::fs::create_dir_all(root.path().join("loras/dials")).expect("dial folder");
+        std::fs::write(root.path().join("loras/dials/calm_dial.safetensors"), b"x").expect("file");
+        let roots = vec![root.path().to_path_buf()];
+        assert!(
+            dial_file_resolves(&roots, "calm dial"),
+            "the request name normalizes to the file"
+        );
+        assert!(
+            dial_file_resolves(&roots, "calm_dial"),
+            "the saved form resolves as-is"
+        );
+        assert!(
+            !dial_file_resolves(&roots, "missing"),
+            "an absent file does not"
+        );
+        assert!(
+            !dial_file_resolves(&[], "calm dial"),
+            "no root proves nothing"
+        );
+        assert!(
+            !dial_file_resolves(&roots, ""),
+            "an empty name claims no file (the unsaved compute)"
+        );
+        // A file under a DIFFERENT category folder never resolves: the verbatim
+        // form admits only the same folder as its first component.
+        let other = tempfile::tempdir().expect("other root");
+        std::fs::create_dir_all(other.path().join("loras")).expect("loras");
+        std::fs::write(other.path().join("loras/calm_dial.safetensors"), b"x").expect("file");
+        assert!(
+            !dial_file_resolves(&[other.path().to_path_buf()], "calm_dial"),
+            "the dials/ seat is the law"
+        );
+    }
+
+    /// The dial-file existence law at the queue door (owner ruling 2026-12-10): a rack row naming a
+    /// dial file the models library does not have refuses HERE - before any row queues and before
+    /// any VRAM cycle can start - with the MODEL_MISSING word, naming the row, the file and its
+    /// folder. Both rack arms ride the wall (the video passthrough and the `h3Edit.ref2img` still);
+    /// rows whose dials all exist queue untouched; INACTIVE rows are never stat-ed (the rack's own
+    /// activity law drops them, so they can never fail at PREPARE either); and a row with no rack
+    /// at all is untouched.
+    #[test]
+    fn a_rack_dial_file_the_library_does_not_have_refuses_at_the_queue() {
+        let shelf = tempfile::TempDir::new().expect("a temp models root");
+        std::fs::create_dir_all(shelf.path().join("loras/dials")).expect("the dial folder");
+        std::fs::write(shelf.path().join("loras/dials/h3_motion.safetensors"), b"x")
+            .expect("a dial file on the shelf");
+        let roots = vec![shelf.path().to_path_buf()];
+
+        // (1) The VIDEO arm: the rack rides the passthrough key into the plan's extras.
+        let video = |rack: &str| {
+            let mut request = h3_slots("minimax_h3");
+            extend(
+                &mut request,
+                &format!(
+                    r#"{{"h3":{{"mode":"I2VA","audioVae":"h3_audio_vae.safetensors","shiftVideo":1.0,"shiftAudio":1.0}},"images":["deas-inputs/first.png"],"dials":{rack}}}"#
+                ),
+            );
+            fill("minimax-h3", "video", None, &sheet("{}"), Some(&request))
+                .expect("the shape wall admits a plausible rack; the shelf is the question")
+                .plan()
+        };
+        let present = video(r#"[{"dial":"dials/h3_motion.safetensors","strength":1.5}]"#);
+        check_dial_rack_files(&present, Some(&roots))
+            .expect("the file sits in <models root>/loras/dials");
+        let absent = video(
+            r#"[{"dial":"dials/h3_motion.safetensors","strength":1.5},{"dial":"dials/ghost.safetensors","strength":1}]"#,
+        );
+        let verdict = body(
+            check_dial_rack_files(&absent, Some(&roots))
+                .expect_err("a dial the shelf does not have is a queue refusal, not a spent cycle"),
+        );
+        assert_eq!(verdict["error"], "MODEL_MISSING", "{verdict}");
+        assert_eq!(verdict["reason"], "modelMissing", "{verdict}");
+        assert!(
+            hint_names(&verdict, "dials[1]: dials/ghost.safetensors")
+                && hint_names(&verdict, "loras/dials"),
+            "the refusal names the row, the file and the folder: {verdict}"
+        );
+
+        // (2) The STILL arm (the `h3Edit.ref2img` Director): the same wall, same words.
+        let still = |rack: &str| {
+            fill(
+                "minimax-h3",
+                "i2i",
+                None,
+                &sheet(r#"{"families":{"minimax-h3":{"denoise":1.0}}}"#),
+                Some(&extras(&format!(
+                    r#"{{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"}},"inputImage":"deas-inputs/pic.png","h3Edit":{{"shiftVideo":1.0,"shiftAudio":1.0,"audioVae":"minimax_h3/audio_vae.safetensors","ref2img":true}},"dials":{rack}}}"#
+                ))),
+            )
+            .expect("the Director still arm fills")
+            .plan()
+        };
+        let still_absent = still(r#"[{"dial":"dials/ghost.safetensors","strength":1}]"#);
+        let verdict = body(
+            check_dial_rack_files(&still_absent, Some(&roots))
+                .expect_err("the still arm rides the same shelf law"),
+        );
+        assert_eq!(verdict["error"], "MODEL_MISSING", "{verdict}");
+        assert!(
+            hint_names(&verdict, "dials[0]: dials/ghost.safetensors")
+                && hint_names(&verdict, "loras/dials"),
+            "{verdict}"
+        );
+        check_dial_rack_files(
+            &still(r#"[{"dial":"dials/h3_motion.safetensors","strength":1.5}]"#),
+            Some(&roots),
+        )
+        .expect("the still arm admits a dial the shelf has");
+
+        // (3) The rack's own activity law: an OFF row or a ZERO-STRENGTH row never loads its
+        // file, so it can never fail at PREPARE - the wall does not refuse it (a NEW refusal
+        // would break rows that work today).
+        check_dial_rack_files(
+            &video(r#"[{"dial":"dials/ghost.safetensors","strength":1,"on":false}]"#),
+            Some(&roots),
+        )
+        .expect("an off row never loads its file");
+        check_dial_rack_files(
+            &video(r#"[{"dial":"dials/ghost.safetensors","strength":0}]"#),
+            Some(&roots),
+        )
+        .expect("a zero-strength row never loads its file");
+
+        // (4) A row with no rack at all is untouched: the wall reads the ARRAY key only.
+        let mut no_rack = h3_slots("minimax_h3");
+        extend(
+            &mut no_rack,
+            r#"{"h3":{"mode":"I2VA","audioVae":"h3_audio_vae.safetensors","shiftVideo":1.0,"shiftAudio":1.0},"images":["deas-inputs/first.png"]}"#,
+        );
+        let plain = fill("minimax-h3", "video", None, &sheet("{}"), Some(&no_rack))
+            .expect("the dial-free video row fills")
+            .plan();
+        check_dial_rack_files(&plain, Some(&roots)).expect("no rack, no stat");
+
+        // (5) No readable models root is the honest "cannot prove it" answer, same as the
+        // upscale-model wall.
+        let blind = check_dial_rack_files(&absent, None)
+            .expect_err("a shelf that cannot be stat-ed never admits the row");
+        let verdict = body(blind);
+        assert_eq!(verdict["reason"], "maintenanceActive", "{verdict}");
+        assert!(
+            hint_names(&verdict, "no configured models folder is readable"),
+            "{verdict}"
+        );
+
+        // (6) A subfolder dial resolves inside the same seat: the loader takes the dial's own
+        // relative path, and so does the wall.
+        std::fs::create_dir_all(shelf.path().join("loras/dials/sub")).expect("the subfolder");
+        std::fs::write(
+            shelf.path().join("loras/dials/sub/h3_calm.safetensors"),
+            b"x",
+        )
+        .expect("a subfoldered dial on the shelf");
+        check_dial_rack_files(
+            &video(r#"[{"dial":"dials/sub/h3_calm.safetensors","strength":-0.5}]"#),
+            Some(&roots),
+        )
+        .expect("a subfoldered dial resolves under loras/dials");
     }
 
     /// The write-gate half of the shelf law (owner ruling 2026-12-06, the second ask): a stored
@@ -5756,6 +7336,336 @@ mod tests {
     }
 
     #[test]
+    fn inpaint_admits_content_addressed_masks_and_refuses_their_near_forms() {
+        // PR12 decision 1: the queue door's mask wall consults the SAME widened
+        // grammar — a content-addressed placement passes exactly where the uuid
+        // form passes; 63-hex and uppercase-hex stems refuse with the door's own
+        // word, and the receipt echoes the row's own placement.
+        let sheet = sheet(r#"{"families":{"anima":{"denoise":0.8}}}"#);
+        let mut request = full_slots();
+        extend(
+            &mut request,
+            r#"{"inputImage":"deas-inputs/pic.png",
+                "inputMask":"deas-masks/9f2c6b1d4e7a8053c1b9d6f0e2a4c7891b3d5f0a2c4e6b8d0f1a3c5e7b9d1f3a.png"}"#,
+        );
+        let plan = fill("anima", "inpaint", None, &sheet, Some(&request))
+            .expect("a content-addressed mask fills")
+            .plan();
+        let intent = plan.complete_or_refuse().expect("complete");
+        assert_eq!(
+            intent["inputMask"],
+            json!(
+                "deas-masks/9f2c6b1d4e7a8053c1b9d6f0e2a4c7891b3d5f0a2c4e6b8d0f1a3c5e7b9d1f3a.png"
+            )
+        );
+        for bad in [
+            "deas-masks/9f2c6b1d4e7a8053c1b9d6f0e2a4c7891b3d5f0a2c4e6b8d0f1a3c5e7b9d1f3.png",
+            "deas-masks/9F2C6B1D4E7A8053C1B9D6F0E2A4C7891B3D5F0A2C4E6B8D0F1A3C5E7B9D1F3A.png",
+        ] {
+            let body = body(
+                fill(
+                    "anima",
+                    "inpaint",
+                    None,
+                    &sheet,
+                    Some(&extras(&format!(
+                        r#"{{"inputImage":"deas-inputs/pic.png","inputMask":"{bad}"}}"#
+                    ))),
+                )
+                .expect_err("the near-form refuses"),
+            );
+            assert_eq!(body["reason"], "bodyInvalid");
+            assert!(hint_names(&body, "inputMask"));
+        }
+    }
+
+    /* ------- PR13 stage 1: the regions door walls ------- */
+
+    /// PR13 stage 3 (owner direction 2026-12-15): the inpaint mode ADMITS `regions` —
+    /// the inpaint leg preserves the unmasked source while the regions chain pushes
+    /// regional prompts into the edited sections in ONE render. The row fills (no
+    /// modeUnsupported); the compiler composes the two legs (pinned in jobs_tests). A
+    /// mask locator is used because anima is a temporal-latent family whose area locators
+    /// refuse at the compile's temporal wall — the owner's fine-detail lanes are mask-shaped.
+    #[test]
+    fn inpaint_admits_regions_by_the_mode_wall() {
+        let sheet = sheet(r#"{"families":{"anima":{"denoise":0.8}}}"#);
+        let mut request = full_slots();
+        extend(
+            &mut request,
+            r#"{"inputImage":"deas-inputs/pic.png",
+                "inputMask":"deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png",
+                "regions":[{"mask":"deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png","prompt":"x"}]}"#,
+        );
+        fill("anima", "inpaint", None, &sheet, Some(&request)).expect("inpaint admits regions");
+    }
+
+    /// The mode wall, second seat (PR13 stage 1 N9, orchestrator ruling): the upscale mode
+    /// refuses `regions` the same way — at the mode's denoise-0 floor a region conditioning
+    /// can never be visible, so the key would be a silent no-op here. The same
+    /// forbids-before-unknown-key wall answers `modeUnsupported` naming it.
+    #[test]
+    fn upscale_refuses_regions_by_the_mode_wall() {
+        let sheet = sheet(r#"{"families":{"anima":{"denoise":0.0}}}"#);
+        let mut request = full_slots();
+        extend(
+            &mut request,
+            r#"{"inputImage":"deas-inputs/pic.png",
+                "inputResize":{"width":1024,"height":1024,"crop":"disabled"},
+                "upscaleModel":"4x-UltraSharp.safetensors",
+                "regions":[{"area":{"x":0,"y":0,"width":0.5,"height":0.5},"prompt":"x"}]}"#,
+        );
+        let body = body(
+            fill("anima", "upscale", None, &sheet, Some(&request))
+                .expect_err("upscale refuses regions"),
+        );
+        assert_eq!(body["reason"], "modeUnsupported");
+        assert!(
+            hint_names(&body, "mode 'upscale' does not run key 'regions'"),
+            "the mode table's own sentence: {body}"
+        );
+    }
+
+    /// The H3 pairing wall (compile mirror): regions + h3Edit answers `modeUnsupported`
+    /// at the door, so the row never spends a cycle to die at the drain.
+    #[test]
+    fn regions_refuse_the_h3_pairing_by_name() {
+        let sheet = sheet(r#"{"families":{"minimax-h3":{"denoise":1}}}"#);
+        let request = extras(
+            r#"{
+                "checkpoint": "minimax_h3/model.safetensors",
+                "positivePrompt": "a lighthouse at dusk",
+                "outputPrefix": "agent/run",
+                "diffusion": {"textEncoder": "minimax_h3.safetensors", "clipType": "minimax", "vae": "h3_video_vae.safetensors"},
+                "inputImage": "deas-inputs/pic.png",
+                "h3Edit": {"shiftVideo": 10, "shiftAudio": 3},
+                "regions": [{"area": {"x":0,"y":0,"width":0.5,"height":0.5}, "prompt": "x"}]
+            }"#,
+        );
+        let body = body(
+            fill("minimax-h3", "i2i", None, &sheet, Some(&request))
+                .expect_err("the H3 arm refuses regions"),
+        );
+        assert_eq!(body["reason"], "modeUnsupported");
+        assert!(hint_names(&body, "regions"), "names the key: {body}");
+        assert!(hint_names(&body, "silent no-op"), "names the law: {body}");
+        // The same row WITHOUT regions fills (the wall refuses the pair, not the key).
+        let plain = extras(
+            r#"{
+                "checkpoint": "minimax_h3/model.safetensors",
+                "positivePrompt": "a lighthouse at dusk",
+                "outputPrefix": "agent/run",
+                "diffusion": {"textEncoder": "minimax_h3.safetensors", "clipType": "minimax", "vae": "h3_video_vae.safetensors"},
+                "inputImage": "deas-inputs/pic.png",
+                "h3Edit": {"shiftVideo": 10, "shiftAudio": 3}
+            }"#,
+        );
+        fill("minimax-h3", "i2i", None, &sheet, Some(&plain))
+            .expect("the H3 still fills without regions");
+    }
+
+    /// The receipt echo: `regions` is content — the row's own value rides the fields array
+    /// under the request tier, exactly as `inputMask` does; a row without the key carries
+    /// no entry (nothing is invented).
+    #[test]
+    fn regions_ride_the_receipt_echo() {
+        let regions = json!([{"mask": "deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png", "prompt": "x", "weight": 0.5}]);
+        let mut request = full_slots();
+        request.insert("regions".to_owned(), regions.clone());
+        let plan = fill(
+            "anima",
+            "t2i",
+            None,
+            &DefaultsSheet::default(),
+            Some(&request),
+        )
+        .expect("t2i carries regions")
+        .plan();
+        let field = plan
+            .fields
+            .iter()
+            .find(|field| field.field == "regions")
+            .expect("the receipt echoes the row's own regions");
+        assert_eq!(field.source, "request");
+        assert_eq!(field.value, regions);
+        // The intent carries the key verbatim for compile.
+        let intent = plan.complete_or_refuse().expect("complete");
+        assert_eq!(intent["regions"], regions);
+        // A row without the key carries no entry.
+        let plain = fill(
+            "anima",
+            "t2i",
+            None,
+            &DefaultsSheet::default(),
+            Some(&full_slots()),
+        )
+        .expect("bare t2i fills")
+        .plan();
+        assert!(
+            !plain.fields.iter().any(|field| field.field == "regions"),
+            "nothing is invented"
+        );
+    }
+
+    /// The shape wall mirrors compile's closed grammar: the empty array, the 1..8 cap,
+    /// the exactly-one locator, the area bounds, the closed entry keys and the
+    /// prompt/weight/order laws all answer `bodyInvalid` naming the seat.
+    #[test]
+    fn regions_refuse_bad_shapes_at_the_door_wall() {
+        let area = json!({"x":0,"y":0,"width":0.5,"height":0.5});
+        let mut bad: Vec<Value> = vec![
+            json!([]),
+            json!(vec![json!({"area": area, "prompt": "x"}); 9]),
+            json!("regions"),
+            json!({}),
+            json!([{"area": area, "prompt": "x", "extra": 1}]),
+            json!([{"area": area, "prompt": ""}]),
+            json!([{"area": area}]),
+            json!([{"prompt": "x"}]),
+            json!([{"mask": "deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png", "area": area, "prompt": "x"}]),
+            json!([{"mask": "mask:inpaint/1", "prompt": "x"}]),
+            json!([{"area": {"x":0,"y":0,"width":0,"height":0.5}, "prompt": "x"}]),
+            json!([{"area": {"x":0.6,"y":0,"width":0.5,"height":0.5}, "prompt": "x"}]),
+            json!([{"area": {"x":0,"y":0,"width":1.5,"height":0.5}, "prompt": "x"}]),
+            json!([{"area": {"x":0,"y":0,"width":0.5}, "prompt": "x"}]),
+            json!([{"area": area, "prompt": "x", "weight": 10.5}]),
+            json!([{"area": area, "prompt": "x", "order": -1}]),
+        ];
+        // The second entry of a two-entry array refuses too (the seat is named).
+        bad.push(json!([
+            {"area": area, "prompt": "x"},
+            {"mask": "library/not-a-mask.png", "prompt": "y"}
+        ]));
+        for entry in bad {
+            let mut request = full_slots();
+            request.insert("regions".to_owned(), entry.clone());
+            let body = body(
+                fill(
+                    "anima",
+                    "t2i",
+                    None,
+                    &DefaultsSheet::default(),
+                    Some(&request),
+                )
+                .expect_err("the bad shape refuses"),
+            );
+            assert_eq!(body["reason"], "bodyInvalid", "{entry}: {body}");
+        }
+        // The good shape fills and echoes.
+        let mut request = full_slots();
+        request.insert(
+            "regions".to_owned(),
+            json!([{"mask": "deas-masks/2f4d9a1e-1c2b-4d3e-8f5a-6b7c8d9e0f11.png", "prompt": "x"}]),
+        );
+        fill(
+            "anima",
+            "t2i",
+            None,
+            &DefaultsSheet::default(),
+            Some(&request),
+        )
+        .expect("the good shape fills");
+    }
+
+    /// The non-image modes: `regions` is not in the video arm's passthrough set, so a
+    /// video row carrying it answers `bodyInvalid` at the passthrough wall — regions are
+    /// IMAGE-mode vocabulary, by grammar, not by a mode gate here.
+    #[test]
+    fn regions_refuse_a_video_mode_at_the_passthrough_wall() {
+        // The rejection rides the extras loop itself (regions is not in the video arm's
+        // passthrough set), so the row needs nothing else to answer.
+        let body = body(
+            fill(
+                "minimax-h3",
+                "video",
+                None,
+                &sheet("{}"),
+                Some(&extras(
+                    r#"{"regions":[{"area":{"x":0,"y":0,"width":0.5,"height":0.5},"prompt":"x"}]}"#,
+                )),
+            )
+            .expect_err("the video door refuses regions"),
+        );
+        assert_eq!(body["reason"], "bodyInvalid");
+        assert!(hint_names(&body, "regions"), "names the key: {body}");
+    }
+
+    #[test]
+    fn the_receipt_echoes_the_rows_own_input_mask_under_the_request_tier() {
+        // PR12 F1 (design §2): the envelope's fields array carries the row's OWN mask
+        // value — the placement form echoes as given here; the slot form resolves at
+        // the door before fill, so the value this echo reads IS the resolved
+        // placement. The key still rides the extras name list, and a row without the
+        // key invents no entry.
+        let sheet_with_denoise = sheet(r#"{"families":{"anima":{"denoise":0.8}}}"#);
+        let placement =
+            "deas-masks/9f2c6b1d4e7a8053c1b9d6f0e2a4c7891b3d5f0a2c4e6b8d0f1a3c5e7b9d1f3a.png";
+        let mut request = full_slots();
+        extend(
+            &mut request,
+            &format!(r#"{{"inputImage":"deas-inputs/pic.png","inputMask":"{placement}"}}"#),
+        );
+        let plan = fill(
+            "anima",
+            "inpaint",
+            None,
+            &sheet_with_denoise,
+            Some(&request),
+        )
+        .expect("inpaint fills")
+        .plan();
+        let envelope = serde_json::to_value(plan.envelope()).expect("serializes");
+        let echoed: Vec<&Value> = envelope["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .filter(|field| field["field"] == "inputMask")
+            .collect();
+        assert_eq!(
+            echoed.len(),
+            1,
+            "exactly one inputMask entry rides the receipt"
+        );
+        assert_eq!(
+            echoed[0]["source"], "request",
+            "the row's own value answers under the request tier — never a sheet's"
+        );
+        assert_eq!(echoed[0]["value"], json!(placement));
+        // The existing receipt law is unchanged: the key still rides the extras
+        // name list, and the ladder's own entries keep their tiers.
+        assert!(envelope["extras"]
+            .as_array()
+            .is_some_and(|names| names.contains(&json!("inputMask"))));
+        assert_eq!(
+            plan.dial("denoise"),
+            Some(json!(0.8)),
+            "the sheet dial still rides its own tier"
+        );
+        assert_eq!(
+            envelope["fields"]
+                .as_array()
+                .expect("fields")
+                .iter()
+                .find(|field| field["field"] == "denoise")
+                .expect("the denoise entry")["source"],
+            "family"
+        );
+        // A row WITHOUT the key invents no entry: the bare t2i fill carries none.
+        let bare = fill("anima", "t2i", None, &sheet("{}"), None)
+            .expect("bare fill")
+            .plan();
+        let bare_envelope = serde_json::to_value(bare.envelope()).expect("serializes");
+        assert!(
+            !bare_envelope["fields"]
+                .as_array()
+                .expect("fields")
+                .iter()
+                .any(|field| field["field"] == "inputMask"),
+            "no inputMask entry is invented for a row without the key"
+        );
+    }
+
+    #[test]
     fn missing_slots_name_every_open_gap() {
         let plan = fill("anima", "t2i", None, &sheet("{}"), None)
             .expect("bare fill")
@@ -5889,6 +7799,104 @@ mod tests {
     }
 
     #[test]
+    fn the_dialmake_row_fills_the_closed_request_map_not_a_plan() {
+        // OWNER RULING 2026-12-10 21:55: the DialMakeExport arm returns the
+        // request map the stock validator holds — no IntentPlan, no ladder
+        // fields, no seed, no slots — VERBATIM (normalization is stock-side in
+        // the graph compile, one home). An omitted family is legal (the
+        // creation door requires none); the map rides unchanged.
+        let request = extras(
+            r#"{
+                "model": "MiniMaxH3/h3_motion.safetensors",
+                "pairs": "a calm face ||| a tense face\n# the comment line",
+                "name": "calm dial",
+                "subjects": "a young woman"
+            }"#,
+        );
+        let outcome = fill("", "dialmake", None, &sheet("{}"), Some(&request))
+            .expect("the closed grammar fills");
+        let dial = match outcome {
+            FillOutcome::DialMake(request) => request,
+            FillOutcome::Plan(_) => panic!("the dialmake arm never fills a render plan"),
+            FillOutcome::Export(_) => panic!("the dialmake arm is not the refmod export"),
+        };
+        assert_eq!(
+            dial,
+            Value::Object(request.clone()),
+            "the map rides verbatim"
+        );
+        // The H3 family word itself is legal (the one family the row runs).
+        let with_family = fill("minimax-h3", "dialmake", None, &sheet("{}"), Some(&request))
+            .expect("the H3 family runs the row");
+        assert!(matches!(with_family, FillOutcome::DialMake(_)));
+    }
+
+    #[test]
+    fn the_dialmake_row_refuses_foreign_families_and_breaks_the_stock_grammar() {
+        // The family law is the H3-only ruling, `modeUnsupported` naming the
+        // reason; the grammar is the ONE stock validator, `bodyInvalid` with the
+        // stock sentence (the offending key named). Nothing fills a plan.
+        let request = extras(r#"{"model":"MiniMaxH3/h3.safetensors","pairs":"a ||| b"}"#);
+        for family in ["anima", "sdxl", "minimax-h3-hyperflow"] {
+            let error = fill(family, "dialmake", None, &sheet("{}"), Some(&request))
+                .expect_err("a foreign family cannot run the row");
+            let refusal = body(error);
+            assert_eq!(refusal["reason"], "modeUnsupported", "{family}: {refusal}");
+            assert!(
+                refusal["hint"]
+                    .as_str()
+                    .is_some_and(|h| h.contains("dialmake")),
+                "{family}: {refusal}"
+            );
+        }
+        // The stock validator's own walls refuse by name.
+        let unknown = extras(r#"{"model":"m","pairs":"a ||| b","grain":1}"#);
+        let error = fill("", "dialmake", None, &sheet("{}"), Some(&unknown))
+            .expect_err("an unknown key is refused");
+        let refusal = body(error);
+        assert_eq!(refusal["reason"], "bodyInvalid", "{refusal}");
+        assert!(
+            refusal["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("grain")),
+            "the stock sentence names the key: {refusal}"
+        );
+        let pairs = extras(r#"{"model":"m","pairs":"no separator"}"#);
+        let error = fill("", "dialmake", None, &sheet("{}"), Some(&pairs))
+            .expect_err("the pairs law is the stock validator's");
+        assert_eq!(body(error)["reason"], "bodyInvalid");
+        // M1 (PRF2-A): the subjects presence law is the stock validator's too - a
+        // subjects-less request refuses bodyInvalid naming the key (the maker node
+        // validates it; the row would spend the whole cycle dying at backend
+        // validation).
+        let no_subjects = extras(r#"{"model":"m","pairs":"a ||| b"}"#);
+        let error = fill("", "dialmake", None, &sheet("{}"), Some(&no_subjects))
+            .expect_err("a subjects-less row is refused at the door");
+        let refusal = body(error);
+        assert_eq!(refusal["reason"], "bodyInvalid", "{refusal}");
+        assert!(
+            refusal["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("subjects")),
+            "the stock sentence names the key: {refusal}"
+        );
+        // A render body (model + positivePrompt + slots) is refused by the closed
+        // key set, naming the foreign keys — the same honesty the refmod row carries.
+        let render = extras(
+            r#"{"model":"sd/sdxl_base.safetensors","mode":"dialmake","positivePrompt":"p"}"#,
+        );
+        let error = fill("minimax-h3", "dialmake", None, &sheet("{}"), Some(&render))
+            .expect_err("a render body is not a dialmake request");
+        let refusal = body(error);
+        assert_eq!(refusal["reason"], "bodyInvalid", "{refusal}");
+        assert!(
+            refusal["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("positivePrompt")),
+            "the refusal names the foreign key: {refusal}"
+        );
+    }
+
     fn the_refmod_row_fills_the_closed_export_map_not_a_plan() {
         // Manager ruling 2/4: the RefmodExport arm returns the compile-shaped
         // export MAP (no IntentPlan, no ladder fields, no seed, no slots).
@@ -5910,6 +7918,9 @@ mod tests {
         let export = match outcome {
             FillOutcome::Export(export) => export,
             FillOutcome::Plan(_) => panic!("the refmod arm never fills a render plan"),
+            FillOutcome::DialMake(_) => {
+                panic!("the refmod arm never fills a dial-make request")
+            }
         };
         assert_eq!(
             export,
@@ -6307,6 +8318,38 @@ mod tests {
         );
         assert_eq!(body["reason"], "modeUnsupported");
         assert!(hint_names(&body, "clipType"));
+    }
+
+    #[test]
+    fn the_reference_door_admits_resolution_on_qwen_rows_only() {
+        // MD-12: the stock compile's key law rides the door - qwen rows admit the node's own
+        // knob, another method's bag dies before any intent is built.
+        let ok = fill(
+            "qwen-image-2.1",
+            "t2i",
+            None,
+            &sheet("{}"),
+            Some(&extras(
+                r#"{"checkpoint":"qwen/model.safetensors","positivePrompt":"a cat","outputPrefix":"agent/run","diffusion":{"textEncoder":"qwen.safetensors","clipType":"qwen_image","vae":"qwen-vae.safetensors"},"nativeImageReference":{"method":"qwen-image-2.1","images":["deas-inputs/pic.png"],"resolution":1024}}"#,
+            )),
+        )
+        .expect("a qwen row admits the resolution knob")
+        .plan();
+        assert_eq!(ok.extras["nativeImageReference"]["resolution"], json!(1024));
+        let bad = body(
+            fill(
+                "krea-2",
+                "t2i",
+                None,
+                &sheet("{}"),
+                Some(&extras(
+                    r#"{"checkpoint":"krea/model.safetensors","positivePrompt":"a cat","outputPrefix":"agent/run","diffusion":{"textEncoder":"qwen.safetensors","clipType":"krea2","vae":"qwen-vae.safetensors"},"nativeImageReference":{"method":"krea-2","images":["deas-inputs/pic.png"],"resolution":1024}}"#,
+                )),
+            )
+            .expect_err("the knob belongs to the qwen encoder"),
+        );
+        assert_eq!(bad["reason"], "bodyInvalid");
+        assert!(hint_names(&bad, "resolution"));
     }
 
     #[test]
@@ -6808,6 +8851,823 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("the switch alone must carry {extra}: {error:?}"));
         }
+    }
+
+    /// The door side of the RTX stage on image rows (owner ruling 2026-12-13: any image
+    /// family, any image mode — the pairing wall is gone): the stage table is the video arm's
+    /// one home (the refusal word is the still's own key), the vendor gate answers with the
+    /// plan's backend word and refuses an unreadable plan, and the RESULT canvas obeys the
+    /// stock law. Non-H3 families ride the same door without a pairing refusal.
+    #[test]
+    fn rtx_post_rides_any_image_family_and_every_refusal_names_its_cause() {
+        use crate::install::Backend;
+        let nvidia = || Some(Backend::Nvidia);
+        let sheet_h3 = sheet(r#"{"families":{"minimax-h3":{"denoise":0.99}}}"#);
+        let row = |backend: Option<Backend>, block: &str| {
+            fill_at(
+                "minimax-h3",
+                "i2i",
+                None,
+                &sheet_h3,
+                Some(&extras(&format!(
+                    r#"{{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"}},"inputImage":"deas-inputs/pic.png","h3Edit":{{"shiftVideo":10,"shiftAudio":3}},{block}}}"#
+                ))),
+                None,
+                backend,
+            )
+        };
+        let intent = row(
+            nvidia(),
+            r#""rtxPost":{"denoise":"Ultra","upscale":{"mode":"VSR","quality":"Ultra","scale":2.0}}"#,
+        )
+        .map(FillOutcome::plan)
+        .expect("the RTX stage rides the H3 still")
+        .complete_or_refuse()
+        .expect("complete");
+        assert_eq!(intent["rtxPost"]["upscale"]["mode"], "VSR");
+        // The stage table is the video arm's, one home: the refusal word is the still's key.
+        let shape = body(
+            row(nvidia(), r#""rtxPost":{"denoise":"Best"}"#)
+                .expect_err("a tier word outside the node's tiers refuses"),
+        );
+        assert_eq!(shape["reason"], "bodyInvalid", "{shape}");
+        assert!(hint_names(&shape, "Invalid rtxPost"), "{shape}");
+        // The vendor gate answers with the plan's backend word, and an unreadable plan is no
+        // proof — both before a card is spent.
+        for (backend, word) in [
+            (Some(Backend::Amd), "'amd'"),
+            (Some(Backend::Cpu), "'cpu'"),
+            (None, "cannot read an installed plan"),
+        ] {
+            let refusal = body(
+                row(backend, r#""rtxPost":{"denoise":"Ultra"}"#)
+                    .expect_err("RTX refine needs an NVIDIA plan"),
+            );
+            assert_eq!(refusal["reason"], "bodyInvalid", "{refusal}");
+            assert!(hint_names(&refusal, word), "{refusal}");
+        }
+        // The node's own `Scale` path: a 1280x1280 row at scale 4 produces 5120x5120, over the
+        // stock 16.7M product — refused at the door with the plane's numbers.
+        let over = body(
+            fill_at(
+                "minimax-h3",
+                "i2i",
+                None,
+                &sheet(r#"{"families":{"minimax-h3":{"denoise":0.99,"width":1280,"height":1280}}}"#),
+                Some(&extras(r#"{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"},"inputImage":"deas-inputs/pic.png","h3Edit":{"shiftVideo":10,"shiftAudio":3},"rtxPost":{"upscale":{"mode":"VSR","quality":"Ultra","scale":4.0}}}"#)),
+                None,
+                nvidia(),
+            )
+            .expect_err("an over-canvas result never reaches the card"),
+        );
+        assert_eq!(over["reason"], "bodyInvalid", "{over}");
+        assert!(hint_names(&over, "5120x5120"), "{over}");
+        // Owner ruling 2026-12-13: no pairing law left — a non-H3 i2i row with `rtxPost`
+        // passes the door and carries the block through; t2i rides it too (the mode table
+        // no longer forbids the key).
+        let sheet_anima = sheet(r#"{"families":{"anima":{"denoise":0.6}}}"#);
+        let mut off_edit_request = full_slots();
+        extend(
+            &mut off_edit_request,
+            r#"{"inputImage":"deas-inputs/a.png","rtxPost":{"denoise":"Ultra"}}"#,
+        );
+        let off_edit = fill_at(
+            "anima",
+            "i2i",
+            None,
+            &sheet_anima,
+            Some(&off_edit_request),
+            None,
+            nvidia(),
+        )
+        .map(FillOutcome::plan)
+        .expect("anima i2i with rtxPost passes the door")
+        .complete_or_refuse()
+        .expect("complete");
+        assert_eq!(
+            off_edit["rtxPost"]["denoise"], "Ultra",
+            "the block rides the intent"
+        );
+        let mut plain = full_slots();
+        extend(&mut plain, r#"{"rtxPost":{"denoise":"Ultra"}}"#);
+        let t2i = fill_at(
+            "anima",
+            "t2i",
+            None,
+            &sheet_anima,
+            Some(&plain),
+            None,
+            nvidia(),
+        )
+        .map(FillOutcome::plan)
+        .expect("anima t2i with rtxPost passes the door")
+        .complete_or_refuse()
+        .expect("complete");
+        assert_eq!(
+            t2i["rtxPost"]["denoise"], "Ultra",
+            "t2i carries the block too"
+        );
+    }
+
+    /// R1 door mirror: the SAME refusal words as the compiler for every leg whose output
+    /// canvas the RTX stage cannot yet measure (one home,
+    /// `jobs_video_post::rtx_post_leg_refusal`) - BodyInvalid with the sentence in the
+    /// hint. A plain t2i/i2i row keeps `rtxPost` (the tests above and below pin that).
+    #[test]
+    fn rtx_post_door_mirror_names_the_unmeasurable_legs_with_the_compiler_words() {
+        use crate::install::Backend;
+        let nvidia = || Some(Backend::Nvidia);
+        let sheet_h3 =
+            sheet(r#"{"families":{"minimax-h3":{"denoise":0.99,"width":1024,"height":768}}}"#);
+        let row = |extra: &str| {
+            fill_at(
+                "minimax-h3",
+                "i2i",
+                None,
+                &sheet_h3,
+                Some(&extras(&format!(
+                    r#"{{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"}},"inputImage":"deas-inputs/pic.png","h3Edit":{{"shiftVideo":10,"shiftAudio":3}},{extra}}}"#
+                ))),
+                None,
+                nvidia(),
+            )
+        };
+        let sentence = |leg: &str| {
+            format!(
+                "Invalid rtxPost: this row also carries {leg}, and the RTX stage cannot yet measure that leg's output canvas - the legs can be combined later; until then run rtxPost alone on a plain row"
+            )
+        };
+        let refused = |extra: &str, leg: &str| {
+            let body = body(
+                row(extra).expect_err("the unmeasurable leg refuses at the door, before any card"),
+            );
+            assert_eq!(body["reason"], "bodyInvalid", "{body}");
+            assert!(hint_names(&body, &sentence(leg)), "{body}");
+        };
+        // `refine` rides the refine mode (i2i forbids the key at the mode level, and
+        // the h3Edit law refuses an edit beside refine - the leg law needs neither).
+        let refine_body = body(
+            fill_at(
+                "minimax-h3",
+                "refine",
+                None,
+                &sheet_h3,
+                Some(&extras(r#"{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"},"inputImage":"deas-inputs/pic.png","refine":{"width":1024,"height":768,"denoise":0.5},"rtxPost":{"denoise":"Ultra"}}"#)),
+                None,
+                nvidia(),
+            )
+            .expect_err("the refine leg refuses at the door"),
+        );
+        assert_eq!(refine_body["reason"], "bodyInvalid", "{refine_body}");
+        assert!(
+            hint_names(&refine_body, &sentence("refine")),
+            "{refine_body}"
+        );
+        refused(
+            r#""rtxPost":{"denoise":"Ultra"},"inputResize":{"width":1024,"height":768,"crop":"disabled"}"#,
+            "inputResize",
+        );
+        refused(
+            r#""rtxPost":{"denoise":"Ultra"},"latentUpscale":{"model":"minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors","scale":2,"steps":4,"denoise":0.5}"#,
+            "latentUpscale (scale 2)",
+        );
+        // `inpaintCrop` rides the inpaint mode (a mask paints at the source's own size).
+        let crop_body = body(
+            fill_at(
+                "minimax-h3",
+                "inpaint",
+                None,
+                &sheet_h3,
+                Some(&extras(r#"{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"},"inputImage":"deas-inputs/pic.png","inputMask":"deas-masks/00000000-0000-0000-0000-000000000000.png","h3Edit":{"shiftVideo":10,"shiftAudio":3},"inpaintCrop":{"x":0,"y":0,"width":512,"height":512,"targetWidth":512,"targetHeight":512},"rtxPost":{"denoise":"Ultra"}}"#)),
+                None,
+                nvidia(),
+            )
+            .expect_err("the crop leg refuses at the door"),
+        );
+        assert_eq!(crop_body["reason"], "bodyInvalid", "{crop_body}");
+        assert!(
+            hint_names(&crop_body, &sentence("inpaintCrop")),
+            "{crop_body}"
+        );
+    }
+
+    /// T15/R6: the door's result-canvas wall answers with the compiler's EXACT sentence
+    /// under the FULL canvas predicate (edge alignment AND the pixel product) - one home,
+    /// `jobs_video_post::rtx_post_canvas_law`, both walls. The door no longer answers
+    /// ceiling-only.
+    #[test]
+    fn rtx_post_door_canvas_wall_answers_the_compiler_sentence_verbatim() {
+        use crate::install::Backend;
+        let sheet =
+            sheet(r#"{"families":{"minimax-h3":{"denoise":0.99,"width":1280,"height":1280}}}"#);
+        let refused = body(
+            fill_at(
+                "minimax-h3",
+                "i2i",
+                None,
+                &sheet,
+                Some(&extras(r#"{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"},"inputImage":"deas-inputs/pic.png","h3Edit":{"shiftVideo":10,"shiftAudio":3},"rtxPost":{"upscale":{"mode":"VSR","quality":"Ultra","scale":4.0}}}"#)),
+                None,
+                Some(Backend::Nvidia),
+            )
+            .expect_err("an over-canvas result never reaches the card"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid", "{refused}");
+        assert!(
+            hint_names(
+                &refused,
+                "Invalid rtxPost: scale 4 on a 1280x1280 canvas produces a 5120x5120 result; edges must stay 8..=8192 aligned to 8 and the product at or under 16.7M pixels (the stock canvas law)"
+            ),
+            "{refused}"
+        );
+    }
+
+    /// W1 (PRF2-B): when the input picture GOVERNS the render extent (i2i / inpaint /
+    /// the H3 stock still arm — the stage multiplies the DECODED image's own edges,
+    /// which is the input picture's dims), the RESULT canvas is measured from the
+    /// placed file's header dims — the legal dials do not bound them (the P3 law's own
+    /// story). A 4096x4096 placed input (P3-legal: aligned, the exact 16.7M product)
+    /// with dials 1024 and upscale scale 4 multiplies the INPUT's edges to 16384 and
+    /// refuses with the shared sentence — honest numbers, same words, both walls.
+    #[test]
+    fn rtx_post_canvas_law_measures_the_governing_input_picture() {
+        use crate::install::Backend;
+        let root = tempfile::tempdir().expect("input root");
+        let folder = root.path().join("deas-inputs");
+        std::fs::create_dir_all(&folder).expect("placement folder");
+        let mut head = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        head.extend_from_slice(&13u32.to_be_bytes());
+        head.extend_from_slice(b"IHDR");
+        head.extend_from_slice(&4096u32.to_be_bytes());
+        head.extend_from_slice(&4096u32.to_be_bytes());
+        head.extend_from_slice(&[8, 6, 0, 0, 0]);
+        std::fs::write(folder.join("huge.png"), head).expect("placed");
+        let sentence = "Invalid rtxPost: scale 4 on a 4096x4096 canvas produces a 16384x16384 result; edges must stay 8..=8192 aligned to 8 and the product at or under 16.7M pixels (the stock canvas law)";
+        let sheet_anima =
+            sheet(r#"{"families":{"anima":{"denoise":0.6,"width":1024,"height":1024}}}"#);
+        let request = extras(
+            r#"{"inputImage":"deas-inputs/huge.png","rtxPost":{"upscale":{"mode":"VSR","quality":"Ultra","scale":4.0}}}"#,
+        );
+        let refused = body(
+            fill_at(
+                "anima",
+                "i2i",
+                None,
+                &sheet_anima,
+                Some(&request),
+                Some(root.path()),
+                Some(Backend::Nvidia),
+            )
+            .expect_err("the input's own edges x4 over-canvas refuse at the door"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid", "{refused}");
+        assert!(hint_names(&refused, sentence), "{refused}");
+        // The H3 stock still arm is governed by the input picture too (the same
+        // measurement, the same sentence).
+        let sheet_h3 =
+            sheet(r#"{"families":{"minimax-h3":{"denoise":0.99,"width":1024,"height":1024}}}"#);
+        let request = extras(
+            r#"{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"},"inputImage":"deas-inputs/huge.png","h3Edit":{"shiftVideo":10,"shiftAudio":3},"rtxPost":{"upscale":{"mode":"VSR","quality":"Ultra","scale":4.0}}}"#,
+        );
+        let refused = body(
+            fill_at(
+                "minimax-h3",
+                "i2i",
+                None,
+                &sheet_h3,
+                Some(&request),
+                Some(root.path()),
+                Some(Backend::Nvidia),
+            )
+            .expect_err("the H3 stock still arm measures the input picture"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid", "{refused}");
+        assert!(hint_names(&refused, sentence), "{refused}");
+        // The ref2img Director arm is the exception: its canvas IS the requested
+        // width/height pair (jobs.rs `h3_refmod_still`), so the dial pair measures —
+        // 1024 x 4 = 4096 stays legal and the huge input header does not bind it.
+        let request = extras(
+            r#"{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"},"inputImage":"deas-inputs/huge.png","h3Edit":{"shiftVideo":1.0,"shiftAudio":1.0,"audioVae":"minimax_h3/audio_vae.safetensors","ref2img":true},"rtxPost":{"upscale":{"mode":"VSR","quality":"Ultra","scale":4.0}}}"#,
+        );
+        fill_at(
+            "minimax-h3",
+            "i2i",
+            None,
+            &sheet_h3,
+            Some(&request),
+            Some(root.path()),
+            Some(Backend::Nvidia),
+        )
+        .expect("the Director arm's free canvas measures the dial pair");
+        // No root threaded: the header read goes inert and the dial pair measures
+        // (1024 x 4 = 4096 stays legal) — the same inertness the P3 law carries.
+        let request = extras(
+            r#"{"inputImage":"deas-inputs/huge.png","rtxPost":{"upscale":{"mode":"VSR","quality":"Ultra","scale":4.0}}}"#,
+        );
+        fill_at(
+            "anima",
+            "i2i",
+            None,
+            &sheet_anima,
+            Some(&request),
+            None,
+            Some(Backend::Nvidia),
+        )
+        .expect("no root threaded: the dial pair measures, the compile mirror owns the row");
+    }
+
+    /// D3: the door mirror of compile's closed `inputResize` shape (jobs.rs:1266-1292) -
+    /// foreign keys, a bad crop word, unaligned dimensions or a malformed pad block refuse
+    /// HERE with the accepted shape named, instead of the row dying at compile AFTER the
+    /// cycle bought the card.
+    #[test]
+    fn input_resize_door_arm_mirrors_the_compile_closed_shape() {
+        let admitted = |value: Value| {
+            check_passthrough_shape("inputResize", &value).expect("the closed shape passes")
+        };
+        admitted(json!({"width":1024,"height":768,"crop":"disabled"}));
+        admitted(json!({"width":1024,"height":768,"crop":"center"}));
+        admitted(json!({
+            "width":1024,"height":768,"crop":"disabled",
+            "pad":{"left":0,"right":64,"top":0,"bottom":64}
+        }));
+        let refused = |value: Value| {
+            let error = check_passthrough_shape("inputResize", &value)
+                .expect_err("the malformed block refuses at the door");
+            let body = body(error);
+            assert_eq!(body["reason"], "bodyInvalid", "{body}");
+            assert!(
+                hint_names(&body, "inputResize needs {width,height,crop,pad?}"),
+                "{body}"
+            );
+        };
+        refused(json!("disabled"));
+        refused(json!({"width":1024,"height":768}));
+        refused(json!({"width":1024,"height":768,"crop":"middle"}));
+        refused(json!({"width":1020,"height":768,"crop":"disabled"}));
+        refused(json!({"width":4,"height":768,"crop":"disabled"}));
+        refused(json!({"width":1024,"height":768,"crop":"disabled","scale":2}));
+        refused(json!({
+            "width":1024,"height":768,"crop":"disabled",
+            "pad":{"left":0,"right":64,"top":0}
+        }));
+        refused(json!({
+            "width":1024,"height":768,"crop":"disabled",
+            "pad":{"left":0,"right":64,"top":0,"bottom":64,"extra":1}
+        }));
+        refused(json!({
+            "width":1024,"height":768,"crop":"disabled",
+            "pad":{"left":-8,"right":64,"top":0,"bottom":64}
+        }));
+        // The full door: the same malformed block on an i2i row answers at the door.
+        let sheet = sheet(r#"{"families":{"anima":{"denoise":0.6}}}"#);
+        let mut request = full_slots();
+        extend(
+            &mut request,
+            r#"{"inputImage":"deas-inputs/a.png","inputResize":{"width":1020,"height":1020,"crop":"disabled"}}"#,
+        );
+        let refused = body(
+            fill("anima", "i2i", None, &sheet, Some(&request))
+                .expect_err("the malformed resize refuses before the queue"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid", "{refused}");
+        assert!(
+            hint_names(&refused, "inputResize needs {width,height,crop,pad?}"),
+            "{refused}"
+        );
+    }
+
+    /// D14: the `videos`/`audio` lanes belong to mode ref2va ONLY on the MiniMax H3
+    /// families; every other H3 video mode (`video`/`t2v`/`i2v`/`v2v`) would silently
+    /// DROP them, so the door refuses by name: use mode ref2va or remove the lane.
+    #[test]
+    fn h3_video_modes_refuse_the_videos_audio_lanes_by_name() {
+        for mode in ["video", "t2v", "i2v", "v2v"] {
+            for lane in ["videos", "audio"] {
+                let mut request = h3_slots("minimax_h3");
+                let file = if lane == "videos" {
+                    "deas-input-v1.mp4"
+                } else {
+                    "deas-inputs/s.wav"
+                };
+                extend(
+                    &mut request,
+                    &format!(
+                        r#"{{"h3":{{"mode":"I2VA","audioVae":"h3_audio_vae.safetensors","shiftVideo":1.0,"shiftAudio":1.0}},"images":["deas-inputs/first.png"],"{lane}":["{file}"]}}"#
+                    ),
+                );
+                let refused = body(
+                    fill("minimax-h3", mode, None, &sheet("{}"), Some(&request))
+                        .expect_err(&format!("mode '{mode}' would drop the '{lane}' lane")),
+                );
+                assert_eq!(refused["reason"], "modeUnsupported", "{refused}");
+                assert!(
+                    hint_names(
+                        &refused,
+                        &format!("the '{lane}' lane belongs to mode ref2va only")
+                    ),
+                    "{refused}"
+                );
+                assert!(
+                    hint_names(
+                        &refused,
+                        &format!("mode '{mode}' drops them - use mode ref2va or remove the lane")
+                    ),
+                    "{refused}"
+                );
+            }
+        }
+        // Both lanes at once name both, plural.
+        let mut request = h3_slots("minimax_h3");
+        extend(
+            &mut request,
+            r#"{"h3":{"mode":"I2VA","audioVae":"h3_audio_vae.safetensors","shiftVideo":1.0,"shiftAudio":1.0},"images":["deas-inputs/first.png"],"videos":["deas-input-v1.mp4"],"audio":["deas-inputs/s.wav"]}"#,
+        );
+        let refused = body(
+            fill("minimax-h3", "video", None, &sheet("{}"), Some(&request))
+                .expect_err("both lanes refuse together"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported", "{refused}");
+        assert!(
+            hint_names(
+                &refused,
+                "the 'videos', 'audio' lanes belong to mode ref2va only"
+            ),
+            "{refused}"
+        );
+        // The same lanes on ref2va keep riding (the media-builder tests pin the result).
+        let plan = ref2va(
+            "minimax-h3",
+            r#"{"images":["deas-inputs/a.png"],"videos":["deas-input-v1.mp4"]}"#,
+        )
+        .expect("ref2va consumes the video lane");
+        assert!(
+            plan.extras["h3"]["media"].is_array(),
+            "the media bag rides the intent"
+        );
+    }
+
+    /// W2 (PRF2-B): the silent-drop class closed on the NON-H3 video recipes too.
+    /// The resolved matrix (compiler paths probed first): the `videos`/`audio` lanes
+    /// have exactly ONE reader in the whole video arm - the MiniMax H3 families'
+    /// ref2va media bag (`build_media`) - and the ltx-2/wan recipes read no reference
+    /// lane at all (their inputs ride firstFrame/lastFrame/sourceVideo and the family
+    /// block; the ltx-2 ref2va block has no media leg). So every non-H3 family/mode
+    /// combination refuses the lanes by name through the SAME formatter home; the H3
+    /// half keeps its own sentence, and the combination that DOES read a lane
+    /// (H3 ref2va) still queues it (pinned above).
+    #[test]
+    fn the_non_h3_video_recipes_refuse_the_silently_dropped_lanes() {
+        let ltx = || {
+            extras(
+                r#"{"checkpoint":"ltx/model.safetensors","positivePrompt":"x",
+                    "diffusion":{"textEncoder":"gemma.safetensors","clipType":"ltxv","vae":"video_vae.safetensors"},
+                    "ltx":{"textProjection":"proj.safetensors","audioVae":"audio_vae.safetensors","passes":1}}"#,
+            )
+        };
+        let wan = || {
+            extras(
+                r#"{"checkpoint":"wan/model.safetensors","positivePrompt":"x",
+                    "diffusion":{"textEncoder":"umt5_xxl.safetensors","clipType":"wan","vae":"wan_2.1_vae.safetensors"},
+                    "wan":{"lowModel":"wan_low.safetensors","shiftHigh":5.0,"shiftLow":1.0,"refinerStep":2}}"#,
+            )
+        };
+        let lanes = [
+            ("videos", "deas-input-v1.mp4"),
+            ("audio", "deas-inputs/s.wav"),
+        ];
+        for (family, mode, slots) in [
+            ("ltx-2", "t2v", ltx()),
+            ("ltx-2", "i2v", ltx()),
+            ("ltx-2", "v2v", ltx()),
+            ("ltx-2", "video", ltx()),
+            ("ltx-2", "ref2va", ltx()),
+            ("wan", "i2v", wan()),
+            ("wan", "video", wan()),
+        ] {
+            for (lane, file) in lanes {
+                let mut request = slots.clone();
+                extend(&mut request, &format!(r#"{{"{lane}":["{file}"]}}"#));
+                let refused = body(
+                    fill(family, mode, None, &sheet("{}"), Some(&request)).expect_err(&format!(
+                        "family '{family}' mode '{mode}' would drop the '{lane}' lane"
+                    )),
+                );
+                assert_eq!(refused["reason"], "modeUnsupported", "{refused}");
+                assert!(
+                    hint_names(
+                        &refused,
+                        &format!("the '{lane}' lane dropped by this recipe")
+                    ),
+                    "the refusal names the lane and the drop: {refused}"
+                );
+                assert!(
+                    hint_names(
+                        &refused,
+                        &format!("family '{family}' mode '{mode}' consumes neither lane")
+                    ),
+                    "{refused}"
+                );
+                assert!(
+                    hint_names(
+                        &refused,
+                        "run the row on a MiniMax H3 family in mode ref2va"
+                    ),
+                    "the refusal names the arm that reads the lane: {refused}"
+                );
+            }
+        }
+        // Both lanes at once name both, plural, through the same formatter.
+        let mut request = ltx();
+        extend(
+            &mut request,
+            r#"{"videos":["deas-input-v1.mp4"],"audio":["deas-inputs/s.wav"]}"#,
+        );
+        let refused = body(
+            fill("ltx-2", "t2v", None, &sheet("{}"), Some(&request))
+                .expect_err("both lanes refuse together"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported", "{refused}");
+        assert!(
+            hint_names(
+                &refused,
+                "the 'videos', 'audio' lanes dropped by this recipe"
+            ),
+            "{refused}"
+        );
+        // The other direction: the same families queue the lanes-free rows, and the
+        // H3 ref2va combination that DOES read the lanes keeps riding (the pin above
+        // carries the media bag; here the queue-side proof stays green).
+        fill("ltx-2", "t2v", None, &sheet("{}"), Some(&ltx())).expect("lanes-free ltx fills");
+        fill("wan", "i2v", None, &sheet("{}"), Some(&wan())).expect("lanes-free wan fills");
+    }
+
+    #[test]
+    fn the_stream_decode_door_names_the_families_with_a_leg() {
+        // P-02b2/P-02c2: LTX and Wan rows admit the explicit control at the door (the stock
+        // compile owns the scope law); an image family has no stream leg and the door refuses
+        // by name before any intent is built.
+        let request = extras(
+            r#"{"checkpoint":"ltx/model.safetensors","positivePrompt":"x",
+                "diffusion":{"textEncoder":"gemma.safetensors","clipType":"ltxv","vae":"video_vae.safetensors"},
+                "ltx":{"audioVae":"audio_vae.safetensors","passes":1},"streamDecode":true}"#,
+        );
+        let plan = fill("ltx-2", "t2v", None, &sheet("{}"), Some(&request))
+            .expect("an LTX row admits the stream leg at the door")
+            .plan();
+        assert_eq!(plan.extras["streamDecode"], json!(true));
+        let wan_request = extras(
+            r#"{"checkpoint":"wan/model.safetensors","positivePrompt":"x",
+                "diffusion":{"textEncoder":"umt5_xxl.safetensors","clipType":"wan","vae":"wan_2.1_vae.safetensors"},
+                "wan":{"lowModel":"wan_low.safetensors","shiftHigh":5.0,"shiftLow":1.0,"refinerStep":2},"streamDecode":true}"#,
+        );
+        fill("wan", "i2v", None, &sheet("{}"), Some(&wan_request))
+            .expect("a Wan row admits the stream leg at the door");
+        // An image family's closed key-set wall refuses the key before any family arm: the
+        // hint names it, and the closed set stays the stock compiler's optional keys plus the
+        // slots and controls.
+        let refused = body(
+            fill("krea-2", "t2i", None, &sheet("{}"), Some(&extras(
+                r#"{"checkpoint":"krea/model.safetensors","positivePrompt":"x",
+                    "diffusion":{"textEncoder":"qwen3vl_4b.safetensors","clipType":"krea2","vae":"qwen_image_vae.safetensors"},"streamDecode":true}"#,
+            )))
+                .expect_err("an image family has no stream leg"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid");
+        assert!(hint_names(&refused, "streamDecode"));
+    }
+
+    /// Door walls, additive (owner ruling 2026-12-13): `rtxPost` rides ANY image family —
+    /// anima t2i and krea-2 i2i both pass the door without a pairing refusal, and the
+    /// block rides the completed intent.
+    #[test]
+    fn rtx_post_passes_the_door_on_anima_t2i_and_krea2_i2i() {
+        use crate::install::Backend;
+        let nvidia = || Some(Backend::Nvidia);
+        let sheet = sheet(r#"{"families":{"anima":{"denoise":0.6},"krea-2":{"denoise":0.6}}}"#);
+        let mut t2i = full_slots();
+        extend(&mut t2i, r#"{"rtxPost":{"denoise":"Ultra"}}"#);
+        let intent = fill_at("anima", "t2i", None, &sheet, Some(&t2i), None, nvidia())
+            .map(FillOutcome::plan)
+            .expect("anima t2i with rtxPost passes the door walls")
+            .complete_or_refuse()
+            .expect("complete");
+        assert_eq!(intent["rtxPost"]["denoise"], "Ultra");
+        let mut i2i = full_slots();
+        i2i["diffusion"] = json!({
+            "textEncoder": "qwen3-0.6b.safetensors",
+            "clipType": "krea2",
+            "vae": "wan_2.1_vae.safetensors",
+            "family": "krea-2"
+        });
+        extend(
+            &mut i2i,
+            r#"{"inputImage":"deas-inputs/a.png","rtxPost":{"denoise":"Ultra"}}"#,
+        );
+        let intent = fill_at("krea-2", "i2i", None, &sheet, Some(&i2i), None, nvidia())
+            .map(FillOutcome::plan)
+            .expect("krea-2 i2i with rtxPost passes the door walls")
+            .complete_or_refuse()
+            .expect("complete");
+        assert_eq!(intent["rtxPost"]["denoise"], "Ultra");
+    }
+
+    /// The H3 Dial Rack on the STILL arm answers its walls at the fill plane, from the
+    /// video arm's ONE constant homes (`is_h3`, `DIAL_ROWS`, `validate_dial_row`): the
+    /// arm-aware family wall, the cap, the row grammar, and the still correction — a
+    /// `time` curve has no clip clock on a still and refuses by name.
+    #[test]
+    fn the_still_rack_walls_answer_at_the_door_from_the_video_homes() {
+        let sheet_h3 = sheet(r#"{"families":{"minimax-h3":{"denoise":1.0}}}"#);
+        let row = |family: &str, dials: &str| {
+            fill(
+                family,
+                "i2i",
+                None,
+                &sheet_h3,
+                Some(&extras(&format!(
+                    r#"{{"inputImage":"deas-inputs/pic.png","dials":{dials}}}"#
+                ))),
+            )
+        };
+        // (1) The family wall is arm-aware: a non-H3 image family refuses, naming both
+        // arms the rack rides and the family that has neither.
+        let refused = body(
+            row(
+                "sdxl",
+                r#"[{"dial":"dials/h3_motion.safetensors","strength":1.5}]"#,
+            )
+            .expect_err("the rack has no home on a non-H3 image family"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported", "{refused}");
+        assert!(
+            hint_names(
+                &refused,
+                "MiniMax H3 video rows or the MiniMax H3 still-image Director arm"
+            ) && hint_names(&refused, "family 'sdxl' has no rack"),
+            "{refused}"
+        );
+        // (2) The stock row grammar refuses a bad row with the STOCK words — one home,
+        // `jobs_video::validate_dial_row`, no restated row rules.
+        let refused = body(
+            row(
+                "minimax-h3",
+                r#"[{"dial":"dials/h3_motion.safetensors","strength":1.5,"hold":true}]"#,
+            )
+            .expect_err("hold rows are outside the intent-parity vocabulary"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid", "{refused}");
+        assert!(
+            hint_names(&refused, "Invalid dials")
+                && hint_names(&refused, "hold rows are unsupported"),
+            "{refused}"
+        );
+        // (3) The cap is the video arm's one constant: one row over `DIAL_ROWS` refuses
+        // by the same number.
+        let many: Vec<_> = (0..=crate::jobs_video::DIAL_ROWS)
+            .map(|n| json!({"dial":format!("dials/d{n}.safetensors"),"strength":1}))
+            .collect();
+        let refused = body(
+            row(
+                "minimax-h3",
+                &serde_json::to_string(&many).expect("fixture rows serialize"),
+            )
+            .expect_err("the rack carries at most DIAL_ROWS rows"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid", "{refused}");
+        assert!(
+            hint_names(
+                &refused,
+                &format!("at most {} rows", crate::jobs_video::DIAL_ROWS)
+            ),
+            "{refused}"
+        );
+        // (4) THE STILL CORRECTION: a `time` curve has no clip clock on a still, so it
+        // refuses by name — the compile mirror is `jobs_video::validate_still_dials`.
+        let refused = body(
+            row(
+                "minimax-h3",
+                r#"[{"dial":"dials/h3_calm.safetensors","strength":1,"time":{"type":"keys","points":[[0,0],[2,1]],"unit":"seconds"}}]"#,
+            )
+            .expect_err("a still has no clip clock to sample a time curve against"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported", "{refused}");
+        assert!(
+            hint_names(&refused, "time curves need a video clip clock"),
+            "{refused}"
+        );
+    }
+
+    /// The Dial Rack pairs with the Director switch at the door: on an image row the
+    /// ARRAY `dials` wire word IS the rack, and the arm it steers (`MiniMaxH3Director`)
+    /// engages on `h3Edit.ref2img: true`. A row that does not engage the arm refuses by
+    /// name (the stock mirror `jobs::compile` answers the same story); a row that does
+    /// carries the rack into its intent verbatim — intent parity, {dial, strength, on?,
+    /// time?} in, and the time curve already refused above.
+    #[test]
+    fn the_rack_pairs_with_the_director_switch_at_the_door() {
+        let sheet_h3 = sheet(r#"{"families":{"minimax-h3":{"denoise":1.0}}}"#);
+        let rack = r#"[{"dial":"dials/h3_motion.safetensors","strength":1.5},{"dial":"dials/unused.safetensors","strength":1,"on":false}]"#;
+        let row = |edit: &str| {
+            fill(
+                "minimax-h3",
+                "i2i",
+                None,
+                &sheet_h3,
+                Some(&extras(&format!(
+                    r#"{{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"}},"inputImage":"deas-inputs/pic.png","h3Edit":{{ {edit} }},"dials":{rack}}}"#
+                ))),
+            )
+        };
+        // (1) The stock picture-edit arm (no switch) has no rack: the refusal names the
+        // switch and says what the rack rides.
+        let refused = body(
+            row(r#""shiftVideo":1.0,"shiftAudio":1.0"#)
+                .expect_err("the stock picture-edit arm has no Dial Rack"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported", "{refused}");
+        assert!(
+            hint_names(&refused, "h3Edit.ref2img")
+                && hint_names(&refused, "this row engages neither"),
+            "{refused}"
+        );
+        // (2) The switch engages the arm, and the rack rides into the flat intent
+        // VERBATIM — the exact rows the request carried, active or not (the rack node's
+        // own row filter is what drops the inactive rows at compose, one home with the
+        // video arm).
+        let plan = row(r#""shiftVideo":1.0,"shiftAudio":1.0,"audioVae":"minimax_h3/audio_vae.safetensors","ref2img":true"#)
+            .expect("the rack rides the Director still arm")
+            .plan();
+        assert_eq!(
+            plan.extras["dials"],
+            serde_json::from_str::<Value>(rack).expect("the fixture rack parses"),
+            "intent parity: the door carries exactly the rows the request carried"
+        );
+        // (3) A row with no `h3Edit` at all engages no arm: same refusal, same words.
+        let refused = body(
+            fill(
+                "minimax-h3",
+                "i2i",
+                None,
+                &sheet_h3,
+                Some(&extras(
+                    r#"{"checkpoint":"minimax_h3/model.safetensors","positivePrompt":"a lighthouse at dusk","outputPrefix":"agent/run","diffusion":{"textEncoder":"minimax_h3.safetensors","clipType":"minimax","vae":"h3_video_vae.safetensors"},"inputImage":"deas-inputs/pic.png","dials":[{"dial":"dials/h3_motion.safetensors","strength":1.5}]}"#,
+                )),
+            )
+            .expect_err("a still without the Director arm has no rack"),
+        );
+        assert_eq!(refused["reason"], "modeUnsupported", "{refused}");
+        assert!(
+            hint_names(&refused, "h3Edit.ref2img")
+                && hint_names(&refused, "this row engages neither"),
+            "{refused}"
+        );
+    }
+
+    /// THE DO-NO-HARM GATE for the overloaded wire word: the ladder OBJECT shape is
+    /// lifted as the tier by the queue door before the fill plane, so the rack wall
+    /// only ever answers the ARRAY shape. Pinned here at the fill plane: a ladder
+    /// block rides the request tier and resolves exactly as before the leg, and the
+    /// rack wall never intercepts it.
+    #[test]
+    fn the_ladder_object_shape_is_lifted_before_the_rack_wall() {
+        let ladder = serde_json::from_value::<Dials>(json!({"steps": 8, "cfg": 7, "denoise": 0.6}))
+            .expect("the fixture ladder block parses");
+        let default_sheet = DefaultsSheet::default();
+        let plan = fill(
+            "sdxl",
+            "i2i",
+            Some(&ladder),
+            &default_sheet,
+            Some(&extras(
+                r#"{"checkpoint":"sd/model.safetensors","positivePrompt":"a cat","outputPrefix":"DEAS_test","inputImage":"deas-inputs/src.png"}"#,
+            )),
+        )
+        .expect("the ladder block is the tier, not a rack")
+        .plan();
+        assert_eq!(plan.dial("steps"), Some(json!(8)));
+        // `cfg` is a float dial: the tier types it as f64, so it lands as 7.0.
+        assert_eq!(plan.dial("cfg"), Some(json!(7.0)));
+        assert_eq!(plan.dial("denoise"), Some(json!(0.6)));
+        // And the rack wall answers a NON-array value honestly if one ever arrives at
+        // the fill plane: the shape law, not a guess.
+        let refused = body(
+            fill(
+                "minimax-h3",
+                "i2i",
+                None,
+                &sheet(r#"{"families":{"minimax-h3":{"denoise":1.0}}}"#),
+                Some(&extras(
+                    r#"{"inputImage":"deas-inputs/pic.png","dials":{"steps":8}}"#,
+                )),
+            )
+            .expect_err("an object is the ladder tier, which the door lifts before here"),
+        );
+        assert_eq!(refused["reason"], "bodyInvalid", "{refused}");
+        assert!(
+            hint_names(&refused, "dials must be a list of rack rows"),
+            "{refused}"
+        );
     }
 
     /// SOURCE-LIFT (law): every word the door serves for the `ref2img` law is production prose, not test
@@ -8398,6 +11258,228 @@ mod tests {
     }
 
     #[test]
+    fn the_ace_music_flash_family_runs_the_open_leg_on_stock_workbench_seeds() {
+        // M-03 OPENED this leg: the door mirrors stock `jobs_music::compile`'s
+        // dispatch completely, and since the official-core landing that dispatch
+        // carries the flash arm too. A bare flash fill lands the Studio's OWN seeds
+        // (defaultAceMusicFlash: duration 60 on the 0.04 s grid, ABC on — the
+        // official template's default route), the prompt slot as the style, the
+        // instrumental lyrics posture and the stock t2m mode word; the flat intent
+        // compiles through the stock flash arm untouched.
+        let request = extras(
+            r#"{"positivePrompt":"English, indie pop","outputPrefix":"agent/m13","seed":42,"checkpoint":"ace-music-flash/model.safetensors"}"#,
+        );
+        let one = fill(
+            "ace-music-flash",
+            "music",
+            None,
+            &sheet("{}"),
+            Some(&request),
+        )
+        .expect("the flash arm is live")
+        .plan()
+        .complete_or_refuse()
+        .expect("the arm completes every key it owns");
+        assert_eq!(one["recipeId"], MUSIC_RECIPE_ID);
+        assert_eq!(one["mode"], "t2m", "the stock gate's only mode word");
+        assert!(
+            one.get("planning").is_none(),
+            "the flash Intent counts no planning word"
+        );
+        assert_eq!(
+            one["style"], "English, indie pop",
+            "the prompt slot is the conditioning text"
+        );
+        assert_eq!(
+            one["lyrics"], "",
+            "instrumental posture, as stock accepts it"
+        );
+        assert_eq!(
+            one["abc"],
+            json!(true),
+            "the official template's default route"
+        );
+        assert_eq!(one["checkpoint"], "ace-music-flash/model.safetensors");
+        assert_eq!(one["outputPrefix"], "agent/m13");
+        assert_eq!(one["seed"], json!(42));
+        let duration = one["maxDuration"]
+            .as_f64()
+            .expect("the seed duration landed");
+        assert_eq!(duration, 60.0, "the Workbench seed (defaultAceMusicFlash)");
+        assert!(
+            (duration / 0.04).round() == duration / 0.04,
+            "the seed sits on the family's 0.04 s grid, or compile refuses us"
+        );
+        let graph =
+            crate::jobs::compile(&one).expect("the stock flash arm accepts the door's fill");
+        assert_eq!(
+            graph["M"]["class_type"].as_str().expect("the encoder node"),
+            "TextEncodeAceMusicFlash"
+        );
+        assert_eq!(
+            graph
+                .get("A")
+                .expect("ABC on by default wires the score node")["class_type"]
+                .as_str()
+                .expect("the ABC node"),
+            "AceMusicFlashGenerateABC"
+        );
+        assert_eq!(
+            graph["A"]["inputs"]["max_abc_tokens"],
+            json!(8192),
+            "the required widget rides explicitly"
+        );
+        assert_eq!(graph["7"]["inputs"]["format"], "flac");
+    }
+
+    #[test]
+    fn the_flash_request_keys_ride_over_the_floors_and_the_other_arms_keys_refuse() {
+        // The override positive: style/lyrics/maxDuration/abc from the request win
+        // over the stock homes, and ABC off drops the score node.
+        let mut request = extras(
+            r#"{"outputPrefix":"agent/m13","seed":42,"checkpoint":"ace-music-flash/model.safetensors"}"#,
+        );
+        extend(
+            &mut request,
+            r#"{"style":"96 BPM indie pop","lyrics":"[Verse]\ntest line","maxDuration":30.04,"abc":false}"#,
+        );
+        let one = fill("ace-music-flash", "t2m", None, &sheet("{}"), Some(&request))
+            .expect("the flash arm is live")
+            .plan()
+            .complete_or_refuse()
+            .expect("the arm completes every key it owns");
+        assert_eq!(one["style"], "96 BPM indie pop");
+        assert_eq!(one["lyrics"], "[Verse]\ntest line");
+        assert_eq!(one["maxDuration"], json!(30.04));
+        assert_eq!(one["abc"], json!(false), "the request toggle wins");
+        let graph = crate::jobs::compile(&one).expect("the stock flash arm accepts the fill");
+        assert!(
+            graph.get("A").is_none(),
+            "ABC off runs without the score node"
+        );
+
+        // The negatives, each by the stock cause the door mirrors.
+        let refuse = |extra: &str, reason: &str, names: &str| {
+            let mut bad = extras(
+                r#"{"positivePrompt":"x","outputPrefix":"agent/m13","seed":42,"checkpoint":"ace-music-flash/model.safetensors"}"#,
+            );
+            extend(&mut bad, extra);
+            let answer = body(
+                fill("ace-music-flash", "music", None, &sheet("{}"), Some(&bad))
+                    .expect_err("the door refuses by the stock cause before compile can"),
+            );
+            assert_eq!(answer["reason"], reason, "{extra}");
+            assert!(
+                hint_names(&answer, names),
+                "'{extra}' must name '{names}': {answer}"
+            );
+        };
+        refuse(
+            r#"{"diffusion":{"textEncoder":"a.safetensors","textEncoder2":"b.safetensors","vae":"c.safetensors"}}"#,
+            "bodyInvalid",
+            "all-in-one",
+        );
+        refuse(
+            r#"{"generation":{"temperature":0.9}}"#,
+            "bodyInvalid",
+            "generation",
+        );
+        refuse(r#"{"planning":"off"}"#, "bodyInvalid", "planning");
+        refuse(r#"{"abc":"yes"}"#, "bodyInvalid", "boolean");
+        refuse(
+            &format!(r#"{{"style":"{}"}}"#, "x".repeat(MUSIC_FLASH_PROMPT_CHARS)),
+            "bodyInvalid",
+            "4096",
+        );
+        refuse(r#"{"maxDuration":30.05}"#, "bodyInvalid", "0.04");
+        // The blank-style refusal: no prompt slot and no style key at all.
+        let blank = extras(
+            r#"{"outputPrefix":"agent/m13","seed":42,"checkpoint":"ace-music-flash/model.safetensors"}"#,
+        );
+        let answer = body(
+            fill("ace-music-flash", "music", None, &sheet("{}"), Some(&blank))
+                .expect_err("the stock gate refuses an empty style"),
+        );
+        assert_eq!(answer["reason"], "bodyInvalid");
+        assert!(hint_names(&answer, "blank"), "{answer}");
+        // The no-loras law stands for the flash arm too.
+        let mut lora_request = extras(
+            r#"{"positivePrompt":"x","outputPrefix":"agent/m13","seed":42,"checkpoint":"ace-music-flash/model.safetensors"}"#,
+        );
+        extend(&mut lora_request, r#"{"--lora":"one.safetensors:0.5"}"#);
+        crate::agent_api::e16::fold(&mut lora_request)
+            .expect("the shorthand folds into a loras bag");
+        let answer = body(
+            fill(
+                "ace-music-flash",
+                "music",
+                None,
+                &sheet("{}"),
+                Some(&lora_request),
+            )
+            .expect_err("the flash Intent has no loras field to fold into"),
+        );
+        assert_eq!(answer["reason"], "modeUnsupported");
+        assert!(hint_names(&answer, "no loras field"), "{answer}");
+    }
+
+    #[test]
+    fn the_flash_music_key_law_is_the_stock_flash_intent_struct_exactly() {
+        // Source-lift gate (law): the ACE twin's gate, run against the stock flash
+        // struct. The flash Intent has NO Option half at all (no diffusion slot, no
+        // loras field — the door refuses both by cause), so the whole struct is the
+        // required list.
+        const SOURCE: &str = include_str!("../jobs_music_flash.rs");
+        let start = SOURCE
+            .find("struct Intent {")
+            .expect("the stock flash music Intent struct");
+        let body_src = &SOURCE[start..start + SOURCE[start..].find('}').expect("struct end")];
+        let camel = |name: &str| {
+            let mut out = String::new();
+            let mut upper = false;
+            for ch in name.chars() {
+                if ch == '_' {
+                    upper = true;
+                    continue;
+                }
+                out.push(if upper { ch.to_ascii_uppercase() } else { ch });
+                upper = false;
+            }
+            out
+        };
+        let mut required: Vec<String> = Vec::new();
+        let mut optional: Vec<String> = Vec::new();
+        for line in body_src.lines() {
+            let Some((name, kind)) = line
+                .trim()
+                .strip_suffix(',')
+                .and_then(|line| line.split_once(':'))
+            else {
+                continue;
+            };
+            if kind.trim().starts_with("Option<") {
+                optional.push(camel(name.trim()));
+            } else {
+                required.push(camel(name.trim()));
+            }
+        }
+        assert!(
+            required.len() == 11 && optional.is_empty(),
+            "the stock flash struct parsed: {required:?} | {optional:?}"
+        );
+        required.sort();
+        let mut mine: Vec<String> = MUSIC_FLASH_REQUIRED_FIELDS
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect();
+        mine.sort();
+        assert_eq!(
+            mine, required,
+            "MUSIC_FLASH_REQUIRED_FIELDS is the stock flash struct's field list"
+        );
+    }
+
+    #[test]
     fn the_ace_music_key_law_is_the_stock_ace_intent_struct_exactly() {
         // Source-lift gate (law): the YuE2 twin's gate, run against the stock ACE
         // struct. Required half vs `MUSIC_ACE_REQUIRED_FIELDS`; the struct's whole
@@ -8487,19 +11569,70 @@ mod tests {
         assert!(hint_names(&answer, "options"), "{answer}");
     }
 
+    // OWNER RULING 2026-12-15 (B-11): the ACE music door opened under the video arm's
+    // shape law. The law test that pinned the old refusal becomes the admit +
+    // shape-refusal pair the ruling asks for; M9e's no-loras law still stands for
+    // the YuE2 arm above, whose stock intent counts no loras field.
     #[test]
-    fn a_lora_on_an_ace_music_mode_refuses_naming_the_family_has_no_loras() {
-        // M9e's no-loras law stands for the opened ACE arm: the stock ACE struct has
-        // an optional loras field (Studio/Movie Maker, 0.3.41) that this door does
-        // not open without its own Agent API ruling.
+    fn an_ace_music_mode_admits_a_loras_bag_under_the_video_shape_law() {
+        // The shorthand path: --lora folds into the bag, the door admits it verbatim.
         let mut request = ace_slots("ace/ace.safetensors");
         extend(&mut request, r#"{"--lora":"one.safetensors:0.5"}"#);
         crate::agent_api::e16::fold(&mut request).expect("the shorthand folds into a loras bag");
-        let refused = fill("ace-step-1-0", "music", None, &sheet("{}"), Some(&request))
-            .expect_err("the ACE music struct has no loras field to fold into");
-        let answer = body(refused);
-        assert_eq!(answer["reason"], "modeUnsupported");
-        assert!(hint_names(&answer, "no loras field"), "{answer}");
+        let intent = fill("ace-step-1-0", "music", None, &sheet("{}"), Some(&request))
+            .expect("the owner's ruling opened the door")
+            .plan()
+            .complete_or_refuse()
+            .expect("complete");
+        assert_eq!(
+            intent["loras"],
+            json!([{"name": "one.safetensors", "strength": 0.5}]),
+            "the folded bag rides the intent verbatim: {intent}"
+        );
+        // The structured path: a direct bag rides the same door and the same law.
+        let mut direct = ace_slots("ace/ace.safetensors");
+        extend(
+            &mut direct,
+            r#"{"loras":[{"name":"two.safetensors","strength":1.0}]}"#,
+        );
+        let intent = fill("ace-step-1-0", "music", None, &sheet("{}"), Some(&direct))
+            .expect("a well-formed structured bag is legal")
+            .plan()
+            .complete_or_refuse()
+            .expect("complete");
+        assert_eq!(
+            intent["loras"],
+            json!([{"name": "two.safetensors", "strength": 1.0}]),
+            "{intent}"
+        );
+    }
+
+    #[test]
+    fn an_ace_music_mode_refuses_malformed_loras_naming_the_stock_causes() {
+        // The shared wall's shape refusals ride verbatim; the ACE struct's own facts
+        // (no target slot, no empty bag) are named at the door on top of it.
+        let refuse = |extra: &str, names: &str| {
+            let mut request = ace_slots("ace/ace.safetensors");
+            extend(&mut request, extra);
+            let answer = body(
+                fill("ace-step-1-0", "music", None, &sheet("{}"), Some(&request))
+                    .expect_err("the door refuses by the stock cause"),
+            );
+            assert_eq!(answer["reason"], "bodyInvalid", "{extra}");
+            assert!(
+                hint_names(&answer, names),
+                "'{extra}' must name '{names}': {answer}"
+            );
+        };
+        // A pair missing strength: the shared wall's own sentence.
+        refuse(r#"{"loras":[{"name":"one.safetensors"}]}"#, "strength");
+        // An empty bag: the stock gate counts it invalid.
+        refuse(r#"{"loras":[]}"#, "empty bag");
+        // The video law tolerates a target slot; the ACE Lora does not count one.
+        refuse(
+            r#"{"loras":[{"name":"one.safetensors","strength":0.5,"target":"model"}]}"#,
+            "target",
+        );
     }
 
     #[test]
@@ -9155,6 +12288,7 @@ mod tests {
                 &sheet,
                 Some(&request),
                 Some(root.path()),
+                None,
             )
             .expect_err("a 10000x10000 placed input cannot become a canvas"),
         );
@@ -9169,6 +12303,7 @@ mod tests {
             &sheet,
             Some(&request),
             Some(root.path()),
+            None,
         )
         .expect("an 8x8 placed input is the latent-grid floor");
         // Absent file / no threaded root: the wall is inert, the existing grammar
@@ -9181,6 +12316,7 @@ mod tests {
             &sheet,
             Some(&request),
             Some(root.path()),
+            None,
         )
         .expect("the existence law is the queue door's, not this wall's");
         let request = extras(r#"{"inputImage":"deas-inputs/big.png"}"#);
@@ -9195,7 +12331,11 @@ mod tests {
     #[test]
     fn the_resize_crop_and_layer_legs_mirror_the_compile_numerics() {
         // A target off the canvas grid while the pad-equality law still holds
-        // (1020 + 2 + 2 == the merged 1024): the size wall is what refuses.
+        // (1020 + 2 + 2 == the merged 1024): D3's door shape mirror (check_passthrough_shape)
+        // now answers this FIRST - compile's closed-shape law (jobs.rs:1266-1292) refuses
+        // the off-grid target, so the row never queues to die AFTER the cycle. The pairing
+        // law's own target bound still stands behind this arm as a redundant mirror
+        // (both read the same grid).
         let dials = Dials {
             width: Some(1024),
             height: Some(1024),
@@ -9214,7 +12354,7 @@ mod tests {
             )
             .expect_err("1020 is off the canvas grid"),
         );
-        assert_eq!(refused["reason"], "modeUnsupported", "{refused}");
+        assert_eq!(refused["reason"], "bodyInvalid", "{refused}");
         assert!(hint_names(&refused, "inputResize"), "{refused}");
         assert!(hint_names(&refused, "8..=8192"), "{refused}");
 

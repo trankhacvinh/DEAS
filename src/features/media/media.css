@@ -37,23 +37,30 @@
 .media-list li { flex: none; position: relative; }
 .media-star-control { display: inline-flex; align-items: center; gap: .3rem; }
 .media-star-control .media-star { width: 1.8rem; min-height: 1.8rem; padding: .1rem; color: var(--gold); border: 1px solid var(--line-strong); border-radius: .35rem; background: var(--panel); font-size: 1.1rem; }
+/* Over a tile: a small translucent chip, not an opaque panel button. */
+.media-list .media-star-control .media-star { width: 1.5rem; min-height: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: .4rem; background: rgb(var(--shadow-rgb) / 0.72); font-size: .95rem; line-height: 1; }
+.media-list .media-star-control .media-star:hover:not(:disabled) { background: rgb(var(--shadow-rgb) / 0.9); }
+.media-list .media-star-control .media-star[aria-pressed="true"] { background: rgb(var(--shadow-rgb) / 0.85); }
 .media-star[aria-pressed="true"] { opacity: 1; }
 .media-star-reason { font-size: .72rem; max-width: 24rem; overflow-wrap: anywhere; }
 .media-list .media-star-control { position: absolute; top: 3px; left: 3px; }
 .media-list .media-star-reason { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
-.media-list button { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 6rem; padding: 3px; border: 1px solid transparent; border-radius: .5rem; background: transparent; color: inherit; font-size: .68rem; }
-.media-list button:hover { background: rgb(var(--ink-rgb) / 0.063); }
-.media-list button[aria-current="true"] { border-color: var(--ok); background: var(--ok-soft); }
+.media-list > li > button { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 6rem; padding: 3px; border: 1px solid transparent; border-radius: .5rem; background: transparent; color: inherit; font-size: .68rem; }
+.media-list > li > button:hover { background: rgb(var(--ink-rgb) / 0.063); }
+.media-list > li > button[aria-current="true"] { border-color: var(--ok); background: var(--ok-soft); }
 .media-list img, .media-list canvas, .media-glyph { width: 5.6rem; height: 4rem; border-radius: .35rem; object-fit: cover; background: var(--field); display: grid; place-items: center; font-size: 1.4rem; color: var(--muted); }
 .media-list button[data-media="video"] .media-glyph { color: var(--blue); }
 .media-list button[data-media="audio"] .media-glyph { color: var(--ok); }
+/* Native waveform tiles: same box as the glyphs they replace. */
+.media-list .media-wave { width: 5.6rem; height: 4rem; border-radius: .35rem; background: var(--field); padding: .35rem .25rem; box-sizing: border-box; display: block; }
+.media-wave rect { fill: var(--ok); }
 .media-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; width: 100%; height: 2.4em; overflow: hidden; overflow-wrap: anywhere; font-size: .72rem; line-height: 1.2; color: var(--text-2); }
 /* Views: thumbs = large previews; list = one file per row (the virtualised list then measures one column). */
-.media-library[data-view="thumbs"] .media-list button { width: 10rem; }
+.media-library[data-view="thumbs"] .media-list > li > button { width: 10rem; }
 .media-library[data-view="thumbs"] .media-list img, .media-library[data-view="thumbs"] .media-list canvas, .media-library[data-view="thumbs"] .media-glyph { width: 9.6rem; height: 7rem; }
 .media-library[data-view="list"] .media-list { flex-direction: column; flex-wrap: nowrap; } /* keeps the 6px gap Tiles measures with */
 .media-library[data-view="list"] .media-list li { width: 100%; }
-.media-library[data-view="list"] .media-list button { flex-direction: row; gap: 8px; width: 100%; text-align: left; }
+.media-library[data-view="list"] .media-list > li > button { flex-direction: row; gap: 8px; width: 100%; text-align: left; }
 .media-library[data-view="list"] .media-list img, .media-library[data-view="list"] .media-list canvas, .media-library[data-view="list"] .media-glyph { flex: none; width: 2.2rem; height: 1.6rem; font-size: .8rem; }
 .media-library[data-view="list"] .media-name { display: block; flex: 1; height: auto; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
 .media-symlink { color: var(--muted); }
@@ -70,8 +77,45 @@
 .media-video-still { position: relative; display: block; flex: none; line-height: 0; }
 .media-library[data-view="list"] .media-video-badge { display: none; }
 .media-video-badge { position: absolute; right: 4px; bottom: 4px; padding: 0 .3rem; border-radius: .25rem; border: 1px solid var(--blue-hi); background: var(--panel); color: var(--chalk); font-size: .62rem; line-height: 1.1rem; pointer-events: none; }
+.media-scrub { position: absolute; inset: 0; background-repeat: no-repeat; background-size: 1000% 100%; border-radius: inherit; pointer-events: none; }
+.media-scrub-toggle { display: inline-flex; align-items: center; gap: .3rem; font-size: .78rem; color: var(--text-2); white-space: nowrap; }
 .media-selection { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; font-size:.78rem; }
 .media-selection button { padding:.25rem .5rem; font-size:.75rem; }
-.media-list .media-pick { position:absolute; top:4px; left:4px; width:1.1rem; height:1.1rem; margin:0; cursor:pointer; }
+/* Selection lives top-right, away from the star chip top-left; always visible for selectable files. */
+.media-list .media-pick { position:absolute; top:4px; right:4px; width:1.1rem; height:1.1rem; margin:0; cursor:pointer; }
 .media-list li[data-picked] > button { border-color:var(--ok); background:var(--ok-soft); }
 .media-delete-files { display:block; white-space:pre-wrap; max-height:12rem; overflow:auto; padding-inline-start:1.4rem; overflow-wrap:anywhere; text-align:left; }
+/* Folder name / Move dialogs (skin from the shared confirm dialog). */
+.media-dialog-field { display: grid; gap: .3rem; margin: 0 0 .6rem; font-size: .8rem; }
+.media-dialog-field :is(input, select) { width: 100%; min-width: 0; box-sizing: border-box; }
+.media-folder-row[data-media-folder-drop]:has(:focus-visible), .media-folder-row[data-media-folder-drop]:hover { outline: 1px dashed var(--line); outline-offset: -1px; }
+/* The folder under the pointer during a tile drag: an explicit target, not the section-wide tint. */
+.media-folder-row[data-drop-hover], .media-folder-row[data-drop-hover]:hover { outline: 2px solid var(--ok); outline-offset: -1px; background: var(--ok-soft); border-radius: .3rem; }
+.media-dialog-check { display: flex; align-items: center; gap: .4rem; margin: .5rem 0 .2rem; font-size: .8rem; }
+/* Compact checkboxes with the label beside them (owner click-through: the themed default rendered too large). */
+.media-dialog-check input[type="checkbox"], .media-trash-list input[type="checkbox"] { width: 1.1rem; height: 1.1rem; margin: 0; flex: none; accent-color: var(--ok); }
+.media-trash-dialog { width: min(36rem, calc(100vw - 2rem)); }
+.media-trash-list { list-style: none; margin: .4rem 0; padding: 0; max-height: min(50vh, 24rem); overflow: auto; overscroll-behavior: contain; }
+.media-trash-list label { display: flex; align-items: center; gap: .5rem; padding: .2rem 0; font-size: .8rem; min-width: 0; }
+.media-trash-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-trash-list small { flex: none; color: var(--muted); }
+/* Tile drag card (setDragImage): small and translucent so the folder tree under the pointer stays readable. */
+.media-drag-ghost { position: fixed; top: -14rem; left: -14rem; display: flex; flex-direction: column; gap: 2px; max-width: 9.5rem; padding: 4px; border: 1px solid var(--line); border-radius: .4rem; background: var(--panel); opacity: .92; pointer-events: none; }
+.media-drag-ghost img { display: block; width: 6rem; height: 4rem; object-fit: cover; border-radius: .25rem; }
+.media-drag-glyph { display: flex; align-items: center; justify-content: center; width: 6rem; height: 4rem; border-radius: .25rem; background: var(--ok-soft); color: var(--ok); font-size: 1.3rem; }
+.media-drag-name { max-width: 9.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .72rem; color: var(--muted); }
+/* Media index (L-06 M5): star rating, tag chips and the facet bar, shared by every host of the media feature. */
+.media-rating { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.media-rating button { width: 1.7rem; min-height: 1.7rem; padding: 0; border: 1px solid transparent; border-radius: .35rem; background: transparent; color: var(--muted); font-size: 1.15rem; line-height: 1; box-shadow: none; }
+.media-rating button[aria-pressed="true"] { color: var(--gold); }
+.media-rating button:hover:not(:disabled) { border-color: var(--line-strong); color: var(--gold); }
+.media-rating button:disabled { opacity: .55; cursor: not-allowed; }
+.media-rating .media-help { margin-left: .4rem; }
+.media-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.media-tags li { display: inline-flex; align-items: center; gap: 2px; padding: 1px 2px 1px 8px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--raised); font-size: .75rem; }
+.media-tags button { width: 1.2rem; min-height: 1.2rem; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--muted); line-height: 1; box-shadow: none; }
+.media-tags button:hover:not(:disabled) { background: var(--field); color: var(--chalk); }
+.media-index-facet select { padding: 3px 6px; font-size: .75rem; }
+/* Privacy blur (L-06 M6, off by default): previews stay blurred until hovered or focused. Native video surfaces cannot be blurred. */
+.media-library.is-blurred .media-list li :is(img, canvas) { filter: blur(14px); transition: filter .15s; }
+.media-library.is-blurred .media-list li:is(:hover, :focus-within) :is(img, canvas) { filter: none; }

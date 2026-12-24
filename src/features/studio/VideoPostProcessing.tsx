@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n/I18nProvider';
 import { inspectVideoPost, inspectVideoPostPath, type VideoPostInspection } from '../../lib/videoPost';
 import { normalizedMediaPath, type MediaDeletion, type MediaItem } from '../../lib/media';
 
-const blockerCodes = ['cadenceUnknown', 'cadenceMismatch', 'interlaced', 'rotation', 'alpha', 'hdr', 'colorUnknown', 'unsupportedPixelFormat', 'multipleVideoStreams', 'unsupportedDimensions', 'fieldOrderUnknown', 'nonSquarePixels', 'pixelAspectUnknown'];
+const blockerCodes = ['cadenceUnknown', 'cadenceMismatch', 'interlaced', 'rotation', 'alpha', 'hdr', 'colorUnknown', 'colorNotBt709', 'unsupportedPixelFormat', 'multipleVideoStreams', 'unsupportedDimensions', 'fieldOrderUnknown', 'nonSquarePixels', 'pixelAspectUnknown'];
 
 /** Only a successful inspection replaces the workspace source; cancellation retains it. */
 export function VideoPostProcessing({ onInspected, disabled = false, acquire, release, picked }: { onInspected?: (source: VideoPostInspection | null) => void; disabled?: boolean; acquire?: () => boolean; release?: () => void; /** A Media-panel tile (video with a path): inspected natively like a chooser pick. */ picked?: MediaItem | null }) {
@@ -70,7 +70,7 @@ export function VideoPostProcessing({ onInspected, disabled = false, acquire, re
       <div><small>{source.width} × {source.height} · {source.fpsNumerator > 0 ? `${source.fpsNumerator}/${source.fpsDenominator} fps` : t('studio.videoPost.blocker.cadenceUnknown')}{source.durationSeconds !== null && ` · ${source.durationSeconds} s`}</small></div>
       <div><small>{t('studio.videoPost.streams', { audio: source.audioStreams, subtitles: source.subtitleStreams })}</small></div>
       <div><small>{source.pixelFormat} · {source.fieldOrder} · {source.colorTransfer}</small></div>
-      {source.blockers.length > 0 && <ul>{source.blockers.map((code, index) => <li key={`${code}-${index}`} data-video-post-blocker><small>{t(`studio.videoPost.blocker.${blockerCodes.includes(code) ? code : 'unknown'}`)}</small></li>)}</ul>}
+      {(source.blockers.length > 0 || (source.notes ?? []).length > 0) && <ul>{[...source.blockers, ...(source.notes ?? []).filter(code => !source.blockers.includes(code))].map((code, index) => <li key={`${code}-${index}`} data-video-post-blocker data-video-post-note={!source.blockers.includes(code) || undefined}><small>{t(`studio.videoPost.blocker.${blockerCodes.includes(code) ? code : 'unknown'}`)}</small></li>)}</ul>}
     </div>}
     <small>{t('studio.videoPost.limit')}</small>
   </section>;

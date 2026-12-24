@@ -34,12 +34,17 @@ fn main() {
                     // Central Logs survive a restart: read the previous session's tail back, then
                     // mirror every entry into <app data>/deas-log.jsonl (issue #69).
                     deas::logs::attach_data_dir(&path);
+                    deas::media_index::attach(&path);
                     deas::logs::push(
                         deas::logs::Source::Deas,
                         "INFO: Logs session start; the log file in the DEAS data folder is read back and appended, so a restart keeps earlier diagnostics",
                     );
                     app.state::<deas::jobs::Jobs>().initialize_history(&path);
                     app.state::<deas::downloads::DownloadEngine>().attach(&path);
+                    // The in-app VRAM free toggle seeds from the guard file at boot —
+                    // the same file the panel writes and the runtime seam flips; an
+                    // absent or refused file leaves the shipped default (off).
+                    deas::agent_api::init_free_on_render(&path);
                     deas::agent_api::start_if_enabled(app.handle(), &path);
                 }
                 Err(_) => app
@@ -173,6 +178,13 @@ fn main() {
             deas::movie_store::native_movie_save,
             deas::movie_mix::native_movie_mix,
             deas::movie_stitch::native_movie_stitch,
+            deas::native_tve_finish_inspect,
+            deas::native_tve_finish_plan,
+            deas::native_tve_finish_pick_watermark,
+            deas::native_tve_finish_preview,
+            deas::native_tve_finish_start,
+            deas::native_tve_finish_status,
+            deas::native_tve_finish_cancel,
             deas::grid_export::native_grid_export,
             deas::grid_export::native_grid_finish,
             deas::grid_export::native_grid_check,
@@ -204,6 +216,9 @@ fn main() {
             deas::native_h3_refmod_submit,
             deas::native_h3_refmod_status,
             deas::native_h3_refmod_cancel,
+            deas::native_dial_make_submit,
+            deas::native_dial_make_status,
+            deas::native_dial_make_models,
             deas::native_job_status,
             deas::native_project_create,
             deas::native_project_open,
@@ -220,6 +235,20 @@ fn main() {
             deas::native_media_delete,
             deas::native_media_star,
             deas::native_media_unstar,
+            deas::native_media_move,
+            deas::native_media_trash,
+            deas::native_media_trash_list,
+            deas::native_media_trash_restore,
+            deas::native_media_trash_open,
+            deas::native_media_index_get,
+            deas::native_media_index_set,
+            deas::native_media_index_query,
+            deas::native_media_index_status,
+            deas::native_media_index_scan,
+            deas::native_media_index_cancel,
+            deas::native_media_index_restore,
+            deas::native_media_folder_create,
+            deas::native_media_folder_rename,
             deas::native_media_star_status,
             deas::native_media_star_notice,
             deas::native_media_describe,
@@ -228,8 +257,10 @@ fn main() {
             deas::native_media_save_derived,
             deas::native_media_copy_in,
             deas::native_media_export_clean,
+            deas::native_media_export_clean_many,
             deas::native_media_audio_peaks,
             deas::native_media_reference_thumbnail,
+            deas::native_media_filmstrip,
             deas::native_media_reveal,
             deas::native_media_metadata,
             deas::native_open_token_page,
@@ -242,6 +273,8 @@ fn main() {
             deas::native_update_check,
             deas::native_app_update,
             deas::native_app_restart,
+            deas::native_installed_app_version,
+            deas::native_update_docs,
             deas::native_settings_read,
             deas::native_presets_read,
             deas::native_presets_write,
@@ -319,6 +352,7 @@ fn main() {
             deas::native_backend_start,
             deas::native_backend_status,
             deas::native_backend_stop,
+            deas::native_free_memory,
             deas::native_backend_test,
             deas::native_backend_gpus,
             deas::native_backend_set_gpu,
@@ -329,7 +363,8 @@ fn main() {
             deas::agent_api::settings_bridge::native_agent_guard_read,
             deas::agent_api::settings_bridge::native_agent_guard_write,
             deas::agent_api::settings_bridge::native_agent_defaults_read,
-            deas::agent_api::settings_bridge::native_agent_defaults_write
+            deas::agent_api::settings_bridge::native_agent_defaults_write,
+            deas::agent_api::settings_bridge::native_memory_write
         ])
         .build(tauri::generate_context!())
         .expect("failed to build DEAS")

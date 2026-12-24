@@ -173,25 +173,27 @@ pub(crate) fn footprint(graph: &Value, intent: &Value, roots: &[PathBuf]) -> Foo
             None => unresolved += 1,
         }
     }
-    let bounded = bounded_path(intent);
+    let bounded = intent["streamDecode"] == Value::Bool(true)
+        || crate::jobs_clip_refine::is_clip_refine(intent);
     Footprint {
         model_bytes: bytes,
         model_files: counted.len(),
         unresolved_models: unresolved,
-        pixel_bytes: if bounded { 0 } else { pixel_batches(intent) },
+        // The fused decode streams (P-02a–c) hold no full-frame batch; the streamed post chain
+        // (P-02d) still holds the house decode(s), but not the processed output.
+        pixel_bytes: if crate::jobs_video::stream_decode(intent) {
+            0
+        } else {
+            pixel_batches(intent, !crate::jobs_video::stream_post(intent))
+        },
         bounded_decode: bounded,
     }
 }
 
-/// The bounded path is the DEAS-owned fused stock-H3 decoder/saver, selected by `streamDecode`
-/// (its own validation refuses it outside H3 latent upscale/regenerate).
-fn bounded_path(intent: &Value) -> bool {
-    intent["streamDecode"] == Value::Bool(true)
-}
-
-/// Full-frame float32 RGB results: the baseline decode plus the post-upscale/Hi-Res decode.
+/// Full-frame float32 RGB results: the baseline decode plus the post-upscale/Hi-Res decode, and
+/// RelayVSR's output batch when `processed` (the whole-clip chain) is counted.
 /// Matches the incident case exactly: 362 f at 736x928 = 2.763 GiB, at 1440x1824 = 10.626 GiB.
-fn pixel_batches(intent: &Value) -> u64 {
+fn pixel_batches(intent: &Value, processed: bool) -> u64 {
     if !crate::jobs_video::is_video(intent) {
         return 0;
     }
@@ -218,7 +220,10 @@ fn pixel_batches(intent: &Value) -> u64 {
     }
     // RelayVSR's VSR Decode allocates its whole float32 output batch on the host (x2 = 4x, x4 = 16x
     // the pixels of the batch it reads). Before a seamless loop trims, so this is an upper bound.
-    if let Some(scale) = intent["videoPost"]["relayVsr"]["scale"].as_u64() {
+    if let Some(scale) = intent["videoPost"]["relayVsr"]["scale"]
+        .as_u64()
+        .filter(|_| processed)
+    {
         total = total.saturating_add(batch(
             post_w.saturating_mul(scale),
             post_h.saturating_mul(scale),
@@ -324,7 +329,9 @@ pub(crate) fn admission_with(
     if need.saturating_add(margin(need)) <= free {
         return Decision::Proceed;
     }
-    let path = if estimate.bounded_decode {
+    let path = if crate::jobs_video::stream_post(intent) {
+        "decode buffers, streamed post-processing output".to_owned()
+    } else if estimate.bounded_decode {
         "streaming decode (bounded pixel buffers)".to_owned()
     } else {
         "full-frame decode buffers".to_owned()
@@ -354,7 +361,7 @@ pub(crate) fn admission_with(
     }
     if !estimate.bounded_decode
         && crate::jobs_video::is_video(intent)
-        && crate::jobs_video::h3_stream_candidate(intent)
+        && crate::jobs_video::stream_candidate(intent)
     {
         detail.push_str(
             ". Turning on Streaming decode keeps the pixel buffers out of RAM for this job",
@@ -378,6 +385,78 @@ pub(crate) fn log_line(decision: &Decision) -> Option<&str> {
         Decision::Proceed => None,
         Decision::Tight(text) | Decision::Refused(text) => Some(text.as_str()),
     }
+}
+
+/// P-02a automatic streaming-path activation (owner decision 2026-12-15): when the full-path
+/// estimate exceeds the RAM the OS currently reports as available, the bounded decode-to-encoder
+/// path activates itself for this job instead of waiting for the explicit control. Pure decision
+/// function — graph, intent, roots and headroom are arguments, so the boundary is testable on any
+/// machine (the same pattern as `admission_with`).
+///
+/// Never fires when the intent already carries `streamDecode` (the explicit control owns the path
+/// then), when the intent is outside the bounded path's rules (`stream_candidate` mirrors the
+/// `streamDecode` validation), when nothing could be resolved (external backend or unusual graph:
+/// never invent a switch), when no headroom is readable, or when the full-path estimate fits in
+/// the available RAM. The trigger is the literal pressure point — `need > available` — not the
+/// admission margin: the margin exists because the estimate counts every model file as resident
+/// at once, so a tight-but-fitting job keeps its path while the `DEAS_HOST_MEMORY_ADMISSION`
+/// diagnostics keep watching it.
+///
+/// Returns the central-Logs line when the caller should re-issue the intent with
+/// `streamDecode: true` and recompile it.
+pub(crate) fn auto_bounded(
+    graph: &Value,
+    intent: &Value,
+    roots: &[PathBuf],
+    available: Option<Headroom>,
+) -> Option<String> {
+    if intent.get("streamDecode").is_some() || !crate::jobs_video::stream_candidate(intent) {
+        return None;
+    }
+    let available = available?;
+    let estimate = footprint(graph, intent, roots);
+    if estimate.model_files == 0 && estimate.pixel_bytes == 0 {
+        return None;
+    }
+    let need = estimate.total_bytes();
+    if need <= available.available_bytes {
+        return None;
+    }
+    // The bounded path's own estimate: the streamed post chain (P-02d) keeps the house decodes.
+    let mut bounded_intent = intent.clone();
+    bounded_intent["streamDecode"] = Value::Bool(true);
+    let kept = if crate::jobs_video::stream_post(&bounded_intent) {
+        pixel_batches(&bounded_intent, false)
+    } else {
+        0
+    };
+    let bounded = estimate
+        .model_bytes
+        .saturating_add(kept)
+        .saturating_add(BOUNDED_ALLOWANCE_BYTES);
+    let what = if crate::jobs_video::stream_post(&bounded_intent) {
+        "the streamed post-processing output (P-02d)"
+    } else {
+        "the bounded streaming decode"
+    };
+    // The control's name follows the family: H3 kept its name since P-02a; LTX rides the same
+    // policy since P-02b2 (owner decision 2026-12-15) and words its own line.
+    let family_word = if crate::jobs_video::is_h3(intent["family"].as_str().unwrap_or_default()) {
+        "H3"
+    } else if crate::jobs_video::is_ltx(intent["family"].as_str().unwrap_or_default()) {
+        "LTX"
+    } else {
+        "Wan"
+    };
+    Some(format!(
+        "HOST_MEMORY: the full-path estimate needs {} GiB system RAM ({} GiB in {} model files + {} GiB full-frame decode buffers) but {} GiB are available; {what} activates for this job instead ({} GiB with the measured decode allowance), owner decision 2026-12-15. The Stream {family_word} decode/export control stays as it was.",
+        gib(need),
+        gib(estimate.model_bytes),
+        estimate.model_files,
+        gib(estimate.pixel_bytes),
+        gib(available.available_bytes),
+        gib(bounded)
+    ))
 }
 
 #[cfg(test)]
